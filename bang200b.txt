@@ -1,9 +1,0 @@
-BENCH start 773 ms
-BENCH age 0.3 (0.33) bad 0 Hot fog · 13,000 years
-BENCH age 0.9 (0.93) bad 0 Dark ages · 2.7 million years
-BENCH age 1.6 (1.63) bad 0 First stars · 150 million years
-BENCH age 2.6 (2.63) bad 0 Matter falls together · 820 million years
-BENCH age 3.4 (3.43) bad 0 Matter falls together · 1.7 billion years
-BENCH age 4.2 (4.23) bad 0 A disc forms · 3.1 billion years
-BENCH age 6 (6.04) bad 0 A disc forms · 4.2 billion years
-BENCH age 10 (10.06) bad 0 Spiral arms · 7.7 billion years
