@@ -16,9 +16,9 @@ It needs a browser with WebGPU: current versions of Chrome and Edge on Windows, 
 | Escape | | back to the whole galaxy |
 | M | | from the galaxy to a drop of liquid and back |
 
-The bar at the bottom sets the speed. Its buttons start from the Big Bang, put a black hole into the middle of the galaxy (the ringed ball, press it again to go back), switch to sliding the view instead of turning it, and open the sliders: gravity between the stars, density, thickness, stickiness and how hard the mouse stirs. With stickiness, stars that touch become one, until some of them collapse into black holes. With every slider at the right end all of them do, and the picture goes black: stickiness back to the left brings the stars back.
+The bar at the bottom sets the speed. Its buttons start from the Big Bang, put a black hole into the middle of the galaxy (the ringed ball, press it again to go back), switch to sliding the view instead of turning it, and open the sliders: gravity between the stars, density, thickness and stickiness. On the first visit small popups explain all of this; `?tips` behind the address shows them again. With stickiness, stars that touch become one, until some of them collapse into black holes. With every slider at the right end all of them do, and the picture goes black: stickiness back to the left brings the stars back.
 
-During the Big Bang the line at the top shows the time since the beginning, how hot it is and, until matter falls together, how wide the matter of this galaxy is. Inside of a star it says what is there, how much fits between the top and the bottom of the picture and how much slower than real time it runs. Moving the mouse there pushes the atoms.
+During the Big Bang the line at the top shows the time since the beginning, how hot it is and, until matter falls together, how wide the matter of this galaxy is. Inside of a star it says what is there, how much fits between the top and the bottom of the picture and how much slower than real time it runs.
 
 ## Run it
 
@@ -79,7 +79,7 @@ During the Big Bang the line at the top shows the time since the beginning, how 
 
 It starts with 500,000 stars, and by itself goes down to 200,000, 100,000 or 45,000 when a computer cannot keep up or runs out of memory for them. Phones start at 45,000. `?stars=1000000` behind the address asks for another number, up to a million. The laws are always the same. When pictures take too long they are drawn with fewer pixels, down to half as many across, and sharper again once there is time. Each picture is one step of time, 60 to 100 in a second depending on the screen: where the graphics card manages fewer, the galaxy turns more slowly. Nothing runs while the page is hidden.
 
-The page sends nothing anywhere. It remembers the speed, the mouse force and whether the sliders are open, in your browser only.
+The page sends nothing anywhere. It remembers the speed, whether the sliders are open and that the popups were seen, in your browser only.
 
 ## Credits
 

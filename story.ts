@@ -25,7 +25,7 @@ export const beginning = () => at(AGES.first), armsWait = () => at(AGES.disc - 1
 
 /** What the big bang changes for the shaders, see struct Dials in main.ts: hot, gone, thin, swell, ball and its padding, grown and its padding. */
 export const CALM_SPACE = [0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0]
-/** One picture further in the story. now: the dials [dt, gravity, rest, visc, stick, hand], changed in place. pace: the slider, 0 to 1. gravity: value of its slider, only today's galaxy listens to it. rest: density at the right end of its slider.
+/** One picture further in the story. now: the dials [dt, gravity, rest, visc, stick], changed in place. pace: the slider, 0 to 1. gravity: value of its slider, only today's galaxy listens to it. rest: density at the right end of its slider.
  *  Gives back the new age, 0 = the story is over, what the clock shows, the colour of the background, and where the camera has to be if it rides along. */
 export function tell(age: number, now: number[], pace: number, gravity: number, rest: number): { age: number; text: string; space: number[]; sky: number[]; dist?: number } {
   const [years, name] = yearsAt(age); if (age >= AGES.today) return { age: 0, text: `${name} · ${inTime(years)}`, space: CALM_SPACE, sky: [0, 0, 0] }

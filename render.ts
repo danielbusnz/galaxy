@@ -27,7 +27,7 @@ export const size = (mass: number) => BALL + GROWTH * FINE * (Math.cbrt(mass) - 
 export const LIQUID_AWAY = 3                    // camera to the middle of the liquid
 export interface Lens { yaw: number; pitch: number; dist: number; from: number; to: number; move: number; pull: number; pan: number[]; hole: number; exact: boolean; sky: number[] }
 
-/** From the world to the view of the camera and back. Also used by the simulation, to know which stars are under the mouse. */
+/** From the world to the view of the camera and back. Also used by the simulation, to know which worlds the camera sees. */
 export const FOCAL = 1.7, TURN = /* wgsl */ `struct Cam { yaw: f32, pitch: f32, size: vec2f }
 fn turn(cam: Cam, p: vec3f) -> vec3f {   // world to view, z points away from the camera
   let s = sin(vec2f(cam.yaw, cam.pitch)); let c = cos(vec2f(cam.yaw, cam.pitch));

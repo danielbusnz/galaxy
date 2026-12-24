@@ -96,8 +96,6 @@ async function make(gpu: GPUDevice, format: GPUTextureFormat) {
   return { atoms: move, look, sites, clouds, veil, grain, cloud, group: gpu.createBindGroup({ layout, entries: [look, sites, clouds, move.shown].map((buffer, binding) => ({ binding, resource: { buffer } })) }) }
 }
 
-/** The mouse, as in main.ts. */
-interface Hand { x: number; y: number; oldX: number; oldY: number; here: boolean }
 /** read: fetches the 20 numbers of a star (struct Body) and how warm it is there. usual: time step of the galaxy at the usual speed. */
 export function createDeep(gpu: GPUDevice, format: GPUTextureFormat, usual: number, read: (star: number) => Promise<[body: Float32Array, warm: Float32Array]>) {
   let tools: ReturnType<typeof build> | undefined, kit: Awaited<ReturnType<typeof build>>, matter: Matter | undefined, busy = false, goingTo = 0, home = 0, missing: number[] = [], warm = 0; const known = new Set<number>(), look = new Float32Array(28)
@@ -108,7 +106,7 @@ export function createDeep(gpu: GPUDevice, format: GPUTextureFormat, usual: numb
     scroll(much: number, surface: boolean) { if (!deep.goal && !(much < 0 && surface)) return false; deep.goal = Math.min(1, Math.max(0, deep.goal - much / WAY_IN)); return true },
     glide(dt: number) { deep.dive += (deep.goal - deep.dive) * (1 - Math.exp(-dt * 5)); if (!deep.goal && deep.dive < .002) deep.dive = 0; if (deep.dive && !matter) deep.dive = Math.min(deep.dive, .04) },   // nothing is seen of it before .05: waits there until it is known what is inside
     /** One picture further, t: seconds, now: the dials. Finds out what the star is made of, works out the clouds of its atoms, one kind per picture, moves the atoms, says how it all looks from here. Gives back the lens for the stars. */
-    step(lens: Lens, t: number, dt: number, hand: Hand, panning: boolean, now: number[]): Lens {
+    step(lens: Lens, t: number, dt: number, now: number[]): Lens {
       const { dive } = deep; deep.text = ''; deep.cover = 0; if (lens.pull > .5) tools ??= build(gpu, format)   // close to a star: it may be needed soon
       if (deep.goal && home !== lens.to) matter = undefined   // its star was swallowed, and in it goes again: other matter
       if (!dive) { matter = undefined; return lens }
@@ -118,17 +116,15 @@ export function createDeep(gpu: GPUDevice, format: GPUTextureFormat, usual: numb
         if (kind !== undefined) { gpu.queue.writeBuffer(kit.clouds, kind * RINGS * 32, cloudOf(kind)); known.add(kind) }
         const pace = live ? Math.min(m.fastest, dist / (2.5 * Math.sqrt(KB * m.heat * HASTE / weightOf(m, atom)))) : 0   // femtoseconds per second. The closer the camera, the fewer: an atom always takes about as long to cross the picture
         if (live) {
-          const enc = gpu.createCommandEncoder(), fs = pace * Math.min(dt, .034) * Math.min(now[0] / usual, 2), vx = (hand.x - hand.oldX) / Math.max(fs, 1e-9), vy = (hand.y - hand.oldY) / Math.max(fs, 1e-9)
+          const enc = gpu.createCommandEncoder(), fs = pace * Math.min(dt, .034) * Math.min(now[0] / usual, 2)
           if (warm++ < 40) atoms.run(enc, 20 * m.tick, warm <= 22 && m.wild ? m.wild : m.heat, 60 * m.tick, 1)   // nobody sees that: the surface still rushes by
-          else atoms.run(enc, fs, m.heat, m.tick * (m.packed ? 1500 : 100000), dist < 2.5 ? 1 : 1 - Math.exp(-dt / (.001 + .2 * smooth(2.5, 12, dist))),
-            hand.here && !panning && fs > 0 && (vx || vy) ? [yaw, lens.pitch, 0, 0, dist, hand.x, hand.y, vx, vy, 2 * (m.packed ? 6 : 20) * HASTE * now[5], m.packed ? 1 : 3] : undefined)   // with half the mouse force: at most 3 eV for a packed atom, 10 for one in a gas
+          else atoms.run(enc, fs, m.heat, m.tick * (m.packed ? 1500 : 100000), dist < 2.5 ? 1 : 1 - Math.exp(-dt / (.001 + .2 * smooth(2.5, 12, dist))))
           gpu.queue.submit([enc.finish()])
         }
         deep.cover = smooth(.05, .15, dive); if (dive > .02) deep.text = matterText(m, dive, 2 * dist / FOCAL * 1e-10, pace)
         look.set([yaw, lens.pitch, 0, 0, dist, t % 3600, deep.cover, m.wide, m.reach, m.shake, dive * 26, 1 - smooth(.27, SURFACE + .04, dive), ...m.tint, smooth(SURFACE, SURFACE + .04, dive), m.haze, m.focus, 1 - smooth(.02, .7, dist), .85e-5,
           +m.packed, 1 - smooth(5, 13, 18 - dist), +(m.wide > 0 && m.law !== WATER), +live, many, m.middle, +hydrogen])
       }
-      hand.oldX = hand.x; hand.oldY = hand.y   // from in there the mouse reaches no stars
       return { ...lens, dist: lens.dist * Math.max(.0022 / lens.dist, .4) ** smooth(0, .14, dive) }             // the last bit down to the surface
     },
     /** Into the picture of the stars, w x h pixels. */

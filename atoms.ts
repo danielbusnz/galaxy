@@ -1,6 +1,6 @@
 // The atoms the camera is among: a few thousand of them that push and pull each other, in a box that repeats itself in all directions. The forces come as tables from forces.ts; what they mean together is here.
 // Units: angstrom, femtosecond, electronvolt, 1/12 of the mass of carbon.
-// Once per picture: neighbours, stir. Then for every small step of time: crowd and share (only hydrogen and iron), force or molecule, go. At the end: aim, show.
+// Once per picture: neighbours. Then for every small step of time: crowd and share (only hydrogen and iron), force or molecule, go. At the end: aim, show.
 import { shader } from './gpu'
 import { FOCAL, TURN } from './render'
 import { SITE, NUCLEI, MOST_SITES, FREE, type Matter } from './matter'
@@ -12,7 +12,6 @@ const code = /* wgsl */ `
 /** box: in angstrom; many: atoms; end: no force further away; reach2: square of how far neighbours are written down; most: how many of them fit; sorts: of atoms; law: see forces.ts; dt: in fs; keep: which part of its speed an atom keeps in a step, the rest it swaps with
 the matter around the box; heat: times 1 / mass = square of the speed it gets back; seed: another one for every step; middle: the atom the camera is at; follow: how closely it follows that one, 1 = exactly; ease: how strongly the pull starts to be shared, squared; share: see crowd; metal: strength for iron; calm: no atom goes further in one step, 0 = as far as it likes. */
 struct Rule { box: vec3f, many: f32, end: f32, reach2: f32, most: f32, sorts: f32, law: f32, dt: f32, keep: f32, heat: f32, seed: f32, middle: f32, follow: f32, ease: f32, share: f32, metal: f32, calm: f32, spare: f32, per_mass: array<vec4f, 3> }
-struct Hand { cam: Cam, dist: f32, x: f32, y: f32, vx: f32, vy: f32, top: f32, wide: f32 }
 @group(0) @binding(0) var<uniform> w: Rule;
 @group(0) @binding(1) var<storage, read_write> pos: array<vec4f>;     // w: sort of atom, below 0 = flies straight on (an electron)
 @group(0) @binding(2) var<storage, read_write> vel: array<vec4f>;     // w: 1 = its electron spins the other way, + 2 = it was in a molecule
@@ -22,7 +21,6 @@ struct Hand { cam: Cam, dist: f32, x: f32, y: f32, vx: f32, vy: f32, top: f32, w
 @group(0) @binding(6) var<storage, read_write> t: array<vec2f>;       // the tables
 @group(0) @binding(7) var<storage, read_write> centre: array<vec4f>;  // where the camera looks
 @group(0) @binding(8) var<storage, read_write> shown: array<vec4f>;   // where to draw the atoms, and then their bonds
-@group(0) @binding(9) var<uniform> h: Hand;
 ${TURN}
 fn near(d: vec3f) -> vec3f { return d - w.box * round(d / w.box); }
 /** A row of table k at distance r: energy, slope. */
@@ -128,12 +126,6 @@ const MID = .73612;
   pos[i] = vec4f(near(p.xyz + v * w.dt), p.w); vel[i] = vec4f(v, vel[i].w);
 }
 
-/** The mouse pushes what is under it. top: square of the speed that a mass of 1 can get from it; wide: how much is under it. */
-@compute @workgroup_size(64) fn stir(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x; if (i >= u32(w.many) || pos[i].w < 0.) { return; } let o = turn(h.cam, near(pos[i].xyz - centre[0].xyz)); let z = o.z + h.dist; if (z < h.dist * .1) { return; }
-  let far = length(o.xy / z * ${FOCAL} - vec2f(h.x, h.y)); let k = (1. - smoothstep(.1 * h.wide, .25 * h.wide, far)) * (1. - smoothstep(.3, .8, abs(o.z) / h.dist)); if (k <= 0.) { return; }
-  var v = vec3f(h.vx, h.vy, 0.) * z / ${FOCAL}; let top = sqrt(h.top * per(i32(pos[i].w))); let fast = length(v); if (fast > top) { v *= top / fast; } v = turnBack(h.cam, v); vel[i] += vec4f((v - vel[i].xyz) * k * .5, 0.);
-}
 @compute @workgroup_size(1) fn aim() { let to = pos[u32(w.middle)].xyz; let c = centre[0].xyz; centre[0] = vec4f(select(near(c + near(to - c) * w.follow), to, w.follow >= 1.), 0.); }
 /** Where everything is, seen from the camera's atom, and which part of a bond it has. After the atoms the bonds: in the middle of two, once per pair. */
 @compute @workgroup_size(64) fn show(@builtin(global_invocation_id) id: vec3u) {
@@ -147,18 +139,18 @@ export const weightOf = (m: Matter, kind: number) => MASSES[kind] * (m.charge > 
 /** Everything the graphics card needs to move atoms. Its programs are built meanwhile, so nothing has to wait for them. */
 export async function createAtoms(gpu: GPUDevice) {
   const module = shader(gpu, 'atoms', code), SLOT = Math.max(256, gpu.limits.minUniformBufferOffsetAlignment), storage = (floats: number) => gpu.createBuffer({ size: floats * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }), uniform = (size: number) => gpu.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  const rules = uniform((MOST_STEPS + 1) * SLOT), hand = uniform(48), [pos, vel, acc, own] = [4, 4, 4, 4].map(n => storage(MOST_ATOMS * n)), list = storage(LIST), tables = storage((MOST_SORTS ** 2 + 2) * (ROWS + 1) * 2), centre = storage(4), shown = storage(MOST_ATOMS * 8)
-  const bound = [rules, pos, vel, acc, own, list, tables, centre, shown, hand], isRule = (b: GPUBuffer) => b === rules || b === hand
-  const layout = gpu.createBindGroupLayout({ entries: bound.map((b, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: isRule(b) ? 'uniform' : 'storage', hasDynamicOffset: b === rules } })) }), pipes = gpu.createPipelineLayout({ bindGroupLayouts: [layout] })
+  const rules = uniform((MOST_STEPS + 1) * SLOT), [pos, vel, acc, own] = [4, 4, 4, 4].map(n => storage(MOST_ATOMS * n)), list = storage(LIST), tables = storage((MOST_SORTS ** 2 + 2) * (ROWS + 1) * 2), centre = storage(4), shown = storage(MOST_ATOMS * 8)
+  const bound = [rules, pos, vel, acc, own, list, tables, centre, shown]
+  const layout = gpu.createBindGroupLayout({ entries: bound.map((b, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: b === rules ? 'uniform' : 'storage', hasDynamicOffset: b === rules } })) }), pipes = gpu.createPipelineLayout({ bindGroupLayouts: [layout] })
   const group = gpu.createBindGroup({ layout, entries: bound.map((buffer, binding) => ({ binding, resource: { buffer, size: buffer === rules ? 128 : undefined } })) })
   const pass = (entryPoint: string) => gpu.createComputePipelineAsync({ layout: pipes, compute: { module, entryPoint } })
-  const [neighbours, crowd, share, force, molecule, go, stir, aim, show] = await Promise.all(['neighbours', 'crowd', 'share', 'force', 'molecule', 'go', 'stir', 'aim', 'show'].map(pass))
-  // light: the lightest atom, quick: its speed at the heat it started with (born); space: what one atom has for itself; slack: how much further than its forces the box reaches; pushed: how fast the mouse made things; ran: femtoseconds since the start
-  const rule = new Float32Array(32), all = new Float32Array(rules.size / 4); let many = 0, law = STILL, ran = 0, tick = 1, reach = 1, quick = 0, light = 1, born = 1, space = 1, slack = 0, pushed = 0, seed = 1
+  const [neighbours, crowd, share, force, molecule, go, aim, show] = await Promise.all(['neighbours', 'crowd', 'share', 'force', 'molecule', 'go', 'aim', 'show'].map(pass))
+  // light: the lightest atom, quick: its speed at the heat it started with (born); space: what one atom has for itself; slack: how much further than its forces the box reaches; ran: femtoseconds since the start
+  const rule = new Float32Array(32), all = new Float32Array(rules.size / 4); let many = 0, law = STILL, ran = 0, tick = 1, reach = 1, quick = 0, light = 1, born = 1, space = 1, slack = 0, seed = 1
 
   /** Puts the atoms of a matter where they start, as fast as its heat makes them. */
   function load(m: Matter) {
-    law = m.law; many = law === STILL ? 0 : m.sites.length / SITE - NUCLEI; ran = pushed = 0; if (!many) return
+    law = m.law; many = law === STILL ? 0 : m.sites.length / SITE - NUCLEI; ran = 0; if (!many) return
     const rock = m.packed && law === PAIRS, sorts = rock ? ROCKY : law === WATER ? [3, 0, 0] : law === HYDROGEN ? [0] : [], p = new Float32Array(many * 4), v = new Float32Array(many * 4), bonded = new Float32Array(many * 4); light = 1000
     for (let i = 0; i < many; i++) {
       const s = m.sites.subarray((i + NUCLEI) * SITE), what = s[3], free = what === FREE, fast = Math.sqrt(KB * m.heat * HASTE / weightOf(m, what)); if (!free && !sorts.includes(what)) sorts.push(what)
@@ -172,17 +164,16 @@ export async function createAtoms(gpu: GPUDevice) {
     const put = (b: GPUBuffer, data: Float32Array<ArrayBuffer>) => gpu.queue.writeBuffer(b, 0, data)
     put(pos, p); put(vel, v); put(own, bonded); put(acc, new Float32Array(many * 4)); put(centre, p.slice(m.middle * 4, m.middle * 4 + 4)); put(tables, forceTables({ law, sorts, end: reach, blur: Math.max(m.blur, 1e-3), charge: m.charge }))
   }
-  /** Lets time pass. fs: how many femtoseconds; heat: of what is around the box, in kelvin; calm: after so many femtoseconds an atom has taken on that heat, 0 = never; follow: 1 = the camera sticks to its atom; push: struct Hand, if the mouse moved. */
-  function run(enc: GPUCommandEncoder, fs: number, heat: number, calm: number, follow: number, push?: number[]) {
+  /** Lets time pass. fs: how many femtoseconds; heat: of what is around the box, in kelvin; calm: after so many femtoseconds an atom has taken on that heat, 0 = never; follow: 1 = the camera sticks to its atom. */
+  function run(enc: GPUCommandEncoder, fs: number, heat: number, calm: number, follow: number) {
     if (!many) return; const steps = Math.min(Math.floor(fs / tick * .9999) + 1, MOST_STEPS), dt = Math.min(fs / steps, tick), more = law === WATER ? 2 : 0
     // neighbours are written down with some room for how far atoms get until that is done again; more room = longer lists
-    if (push) pushed = Math.sqrt(push[9] / light); else pushed *= Math.exp(-fs / Math.max(calm, 1))   // what the mouse pushed is faster than heat makes them
-    const one = 2 * Math.max(4.5 * quick * Math.sqrt(Math.max(heat, born) / born), pushed) * Math.max(dt, tick * .01), fits = Math.cbrt(.85 * rule[6] * (law === WATER ? 3 : 1) * 3 / 4 / Math.PI) * space - reach - more
+    const one = 2 * 4.5 * quick * Math.sqrt(Math.max(heat, born) / born) * Math.max(dt, tick * .01), fits = Math.cbrt(.85 * rule[6] * (law === WATER ? 3 : 1) * 3 / 4 / Math.PI) * space - reach - more
     const room = Math.min(slack, fits, space < reach / 2 ? .12 * reach + 2 * one : 1e9), often = Math.max(Math.floor(room / one), 1), far = reach + Math.min(one * Math.min(often, steps) * 1.1, room) + more
     rule[5] = far * far; rule[9] = dt; rule[10] = calm > 0 ? Math.exp(-dt / calm) : 1; rule[11] = KB * heat * HASTE; rule[14] = follow; rule[18] = ran < 200 * tick && law !== HYDROGEN ? .012 * space : 0
-    for (let i = 0; i < steps; i++) { seed = (seed + 1) % 1000000; rule[12] = seed; all.set(rule, i * SLOT / 4) } gpu.queue.writeBuffer(rules, 0, all, 0, steps * SLOT / 4); if (push) gpu.queue.writeBuffer(hand, 0, new Float32Array(push))
+    for (let i = 0; i < steps; i++) { seed = (seed + 1) % 1000000; rule[12] = seed; all.set(rule, i * SLOT / 4) } gpu.queue.writeBuffer(rules, 0, all, 0, steps * SLOT / 4)
     const c = enc.beginComputePass(), on = (pipe: GPUComputePipeline, n = many) => { c.setPipeline(pipe); c.dispatchWorkgroups(Math.ceil(n / 64)) }
-    c.setBindGroup(0, group, [0]); if (push) on(stir)
+    c.setBindGroup(0, group, [0])
     for (let i = 0; i < steps; i++) {
       c.setBindGroup(0, group, [i * SLOT]); if (i % often === 0) on(neighbours)
       if (law === HYDROGEN || law === METAL) on(crowd); if (law === HYDROGEN) on(share); if (law === WATER) on(molecule, many / 3); else on(force); on(go)
