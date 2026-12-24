@@ -1,14 +1,15 @@
 # Galaxy
 
-A galaxy of 45,000 stars, simulated live on your graphics card in the browser. Written in TypeScript, with the simulation and the drawing in WebGPU shaders (WGSL).
+A galaxy of 200,000 stars and planets, simulated live on your graphics card in the browser. Written in TypeScript, with the simulation and the drawing in WebGPU shaders (WGSL).
 
 **Live: https://danielbusnz.github.io/galaxy/** (needs a browser with WebGPU)
 
 - Drag to turn, scroll to zoom in on a star, click to fly to one, Escape to go back.
 - The star button starts from a big bang. The sliders change gravity, density, thickness, stickiness and how hard the mouse pushes.
+- It starts with 200,000 bodies, and by itself goes down to 100,000 or 45,000 when a computer cannot keep up. Phones start at 45,000. `?stars=500000` behind the address asks for another number.
 
 ## What is simulated
-- Gravity: stars pull on each other through a grid of cells, heavy ones one by one.
+- Gravity: stars pull on each other through a grid of cells, and far cells are taken together (Barnes and Hut 1986). That is within about 1 % of adding up every cell. Heavy balls and black holes pull one by one.
 - Stars press light elements into heavier ones, shine, burn out, and can end as black holes that bend light.
 - Sticky stars merge and keep their mass, speed and spin.
 

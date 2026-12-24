@@ -11,7 +11,9 @@ import { shader, type Timer } from './gpu'
 const BLOOM_LEVELS = 6, MAX_PIXELS = 3e6   // big windows are drawn a little coarser to keep the speed
 const HDR: GPUTextureFormat = 'rgba16float'
 
-export const STARS = 45000                    // in the galaxy
+/** How many stars and worlds the galaxy has. Phones get the smallest number, and a computer that cannot keep up goes down one step (see main.ts). ?stars=500000 behind the address asks for another number, up to half a million. */
+export const STEPS_DOWN = [200000, 100000, 45000], ASKED = Math.min(Math.floor(Number(new URLSearchParams(location.search).get('stars'))) || 0, 5e5)
+export const STARS = ASKED >= 1000 ? ASKED : Number(sessionStorage.getItem('stars')) || STEPS_DOWN[matchMedia('(pointer: coarse)').matches ? 2 : 0]
 const MANY = STARS / 4500, FINE = 1 / Math.cbrt(MANY) // the look was tuned with 4500 stars: with more of them each one is smaller and has less mass
 export const SUNS = STARS * 2.33               // mass of all of them together, in suns
 export const AWAY = 4.6, BALL = .0028 * FINE   // camera to the galaxy: more = smaller on screen; radius of a star
@@ -125,7 +127,7 @@ fn shifted(i: u32, o: vec3f) -> f32 {
 fn star(v: u32, n: u32, body: bool) -> V {
   let second = n >= ${n}u; let i = n % ${n}u;
   let uv = vec2f(vec2u(v & 1u, v >> 1u)) * 2. - 1.; let hole = made[i].w < 0.; var real = seen(i); if (hole) { real = shade(i); } let way = bent(real, i, second); let o = way.xyz; if (o.z < .002 || way.w < .02) { return NONE; }
-  let wide = abs(made[i].w); if (wide < 2e-4 || (hole && !body)) { return NONE; } let b = &body_of[i]; let shining = (*b).temp > 0.; let whole = min(1., wide / ${BALL * .12});
+  let wide = abs(made[i].w); if (wide < 2e-4 || (hole && !body) || (body && wide * ${AWAY} < .5 * DOT * 1.3 * o.z)) { return NONE; } let b = &body_of[i]; let shining = (*b).temp > 0.; let whole = min(1., wide / ${BALL * .12});
   let px = FOCAL * .5 * lens.cam.size.y; let far = smoothstep(.12, .45, f32(i) / ${n}.); let h = own(i); let arm = min(q[i].heat, 1.); let hot = max(q[i].heat - 1., 0.); let shift = shifted(i, real);
   let point = DOT * px / o.z; let most = DOT * px / ${AWAY} * 1.3; let ball = wide * px / o.z; let gas = (*b).stage == 9.; let grow = select(smoothstep(.5 * most, 1.5 * most, ball), 0., gas);   // gas has no surface
   let there = smoothstep(.5, .53, o.z / lens.dist);                                                                                              // stars right in front of the camera are in the way
