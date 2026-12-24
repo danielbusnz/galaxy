@@ -1,5 +1,7 @@
 // Starting positions for the loose mode: one spinning galaxy, alone, so nothing disturbs it.
 // Every particle starts on a circular orbit, as fast as the mass inside its orbit demands: slower would fall in, faster would fly off.
+import { ripples, PATCH, type Row } from './cosmos'
+
 type V3 = [number, number, number]
 const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 const norm = (a: V3): V3 => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l] }
@@ -38,17 +40,21 @@ export function galaxy(n: number, soft: number): Float32Array {
   return data
 }
 
-/** The same stars as gas, right after the big bang. `stars`: from galaxy(). Each one keeps how much it will turn around the middle, and starts as far from the axis as it has to for that: nothing else decides where it ends up in the disc. until: when the arms begin. */
-export function fog(stars: Float32Array, until: number): Float32Array<ArrayBuffer> {
-  const n = stars.length / 12, data = new Float32Array(n * 12), { axis, e1, e2 } = PLANE, START = .08, FAR = 1.5
-  // tiny differences, as waves of all sizes: where they push matter together, galaxies and stars grow
-  const waves = Array.from({ length: 40 }, () => { const way = norm([gauss(), gauss(), gauss()]), k = 3 + 11 * Math.random() ** 1.5; return { way, k, size: .24 / k, at: Math.random() * 6.2832 } })
+/** All matter of the galaxy as it was right after the big bang: spread evenly, but for the ripples of cosmos.ts. Nothing is thrown outwards, space itself grows.
+ *  Each dot keeps how much it will turn around the middle, and starts as far from the axis as it has to for that. stars: from galaxy(). first: how the ball and its ripples are at the beginning. until: how long the arms have to wait, by the clock of the dots. */
+export function fog(stars: Float32Array, until: number, first: Row): Float32Array<ArrayBuffer> {
+  const n = stars.length / 12, data = new Float32Array(n * 12), waves = ripples(220).map(w => ({ ...w, way: norm([gauss(), gauss(), gauss()]) }))
+  // an even grid, a cube with a point in its middle, seen from an odd angle and a little shaken so that no rows show
+  const step = Math.cbrt(4.18879 * PATCH ** 3 / n * 2), side = Math.ceil(PATCH / step) + 1, x1 = norm([.62, .35, .7]), x2 = norm(cross(x1, [.2, .9, -.4])), x3 = cross(x1, x2), shaken = () => (Math.random() - .5) * .8, places: { q: V3; far: number }[] = []
+  for (let i = -side; i <= side; i++) for (let j = -side; j <= side; j++) for (let k = -side; k <= side; k++) for (const half of [0, .5]) {
+    const a = (i + half + shaken()) * step, b = (j + half + shaken()) * step, c = (k + half + shaken()) * step, q = [0, 1, 2].map(z => a * x1[z] + b * x2[z] + c * x3[z]) as V3, far = Math.hypot(...q); if (far < PATCH * 1.06) places.push({ q, far })
+  }
+  places.sort((a, b) => a.far - b.far); let round = 0; for (let i = 0; i < n; i++) if (!stars[i * 12 + 11]) round++   // the round cloud comes from the middle
+  const inner = places.slice(0, round).values(), outer = places.slice(round, n).map(({ q }) => ({ q, far: Math.hypot(...cross(q, PLANE.axis)) })).sort((a, b) => a.far - b.far).values()
   for (let i = 0; i < n; i++) {
-    const s = Math.sqrt(1 - (1 - (i + .5) / n) ** (2 / 3)), a = Math.random() * 6.2832, up = Math.sqrt(1 - s * s) * (Math.random() * 2 - 1), cloud = !stars[i * 12 + 11]
-    const q = cloud ? norm([gauss(), gauss(), gauss()]).map(v => v * Math.cbrt((i + .5) / n)) : [0, 1, 2].map(k => s * (Math.cos(a) * e1[k] + Math.sin(a) * e2[k]) + up * axis[k])
-    const r = Math.hypot(...q) + 1e-6, speed = Math.sqrt(HALO * Math.log(((FAR * r) ** 2 + HALO_CORE ** 2) / ((START * r) ** 2 + HALO_CORE ** 2))), v = q.map(c => c / r * speed)   // just fast enough to get FAR before it falls back
-    for (const w of waves) { const push = w.size * Math.sin(w.k * (q[0] * w.way[0] + q[1] * w.way[1] + q[2] * w.way[2]) + w.at); for (let k = 0; k < 3; k++) v[k] += w.way[k] * push }
-    data.set([...q.map(c => c * START), -until, ...v, 6, 0, 0, 0, stars[i * 12 + 11]], i * 12)
+    const spin = stars[i * 12 + 11], { q } = (spin ? outer : inner).next().value!, push = [0, 0, 0]
+    for (const { way, k, push: much, at } of waves) { const p = much * Math.sin(k * (q[0] * way[0] + q[1] * way[1] + q[2] * way[2]) + at); push[0] += way[0] * p; push[1] += way[1] * p; push[2] += way[2] * p }
+    data.set([q[0] * first.ball + push[0] * first.grown, q[1] * first.ball + push[1] * first.grown, q[2] * first.ball + push[2] * first.grown, -until, ...push, -1, 0, 0, 0, spin], i * 12)   // speed: how far the ripples move it by today, see swell
   }
   return data
 }

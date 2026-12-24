@@ -1,15 +1,1 @@
-{
-  "name": "galaxy",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "dev": "vite --port 5287 --strictPort",
-    "check": "tsc",
-    "build": "tsc && vite build --base=./ && cp THIRD_PARTY_LICENSES.txt dist/"
-  },
-  "devDependencies": {
-    "@webgpu/types": "^0.1.74",
-    "typescript": "^7.1.2",
-    "vite": "^8.4.5"
-  }
-}
+{"name":"galaxy","private":true,"type":"module","scripts":{"dev":"vite --port 5287 --strictPort","check":"tsc","build":"tsc && vite build","preview":"vite preview"},"devDependencies":{"@webgpu/types":"^0.1.74","typescript":"^7.1.2","vite":"^8.4.5"}}

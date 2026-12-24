@@ -1,4 +1,12 @@
-// Small WebGPU helpers, adapted from rallybench (MIT, see THIRD_PARTY_LICENSES.txt).
+// Small WebGPU helpers, adapted from rallybench (MIT, see public/THIRD_PARTY_LICENSES.txt).
+
+/** True once there is nothing left to draw with. */
+export let ended = false
+/** Shows the sentence in index.html instead of the picture, or another one. */
+export function sorry(why: string, text?: string) {
+  ended = true; document.body.className = 'off'; if (text) document.querySelector('#sorry')!.textContent = text
+  return new Error(why)
+}
 
 /** Shader module; compile errors are printed with the source lines around them. */
 export function shader(d: GPUDevice, label: string, code: string): GPUShaderModule {
