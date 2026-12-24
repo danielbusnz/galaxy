@@ -8,6 +8,7 @@
 //   print    adds the glow, tone maps, writes to the canvas
 import { shader, type Timer } from './gpu'
 import type { Deep } from './deep'
+import { LOOK_UP, paths } from './light'
 
 const BLOOM_LEVELS = 6, MAX_PIXELS = 3e6   // big windows are drawn a little coarser to keep the speed
 export const HDR: GPUTextureFormat = 'rgba16float'
@@ -24,7 +25,7 @@ export const LIGHT = 5
 /** Radius of a ball made of `mass` stars. The same in TypeScript and in the shaders. */
 export const size = (mass: number) => BALL + GROWTH * FINE * (Math.cbrt(mass) - 1)
 export const LIQUID_AWAY = 3                    // camera to the middle of the liquid
-export interface Lens { yaw: number; pitch: number; dist: number; from: number; to: number; move: number; pull: number; pan: number[]; hole: number; ring: boolean; sky: number[] }
+export interface Lens { yaw: number; pitch: number; dist: number; from: number; to: number; move: number; pull: number; pan: number[]; hole: number; exact: boolean; balls: boolean; sky: number[] }
 
 /** From the world to the view of the camera and back. Also used by the simulation, to know which stars are under the mouse. */
 export const FOCAL = 1.7, TURN = /* wgsl */ `struct Cam { yaw: f32, pitch: f32, size: vec2f }
@@ -41,7 +42,7 @@ fn turnBack(cam: Cam, p: vec3f) -> vec3f {
 export const STAR = /* wgsl */ `/** Stars that merged. mass: how many stars it is made of, 0 = swallowed; host: by whom, -1 = it is a black hole, -9 to -2 = just torn apart, waiting for the stars in it to come out; goal: number + 1 of the star it is about to fall into, 0 = none, -1 = being torn apart; orbit: the one it was born on (see calm).
 spin: how it turns around itself, as angular momentum per mass, along its axis; angle: how far it has turned.
 light, heavy: which part of it is hydrogen, helium, carbon, oxygen; neon, magnesium, silicon, iron. suns: how much of that there is, in masses of the sun, added up over the stars in it.
-stage: 0 = nothing fuses, 1 to 6 = fuses hydrogen, helium, carbon, neon, oxygen, silicon, 7 = white dwarf, 8 = neutron star, 9 = cloud of gas, 10 = gas around the black hole, done is how bright it is then; done: how much of that stage is over, 0 to 1; temp: of the surface, in kelvin, 0 = does not shine. */
+stage: 0 = nothing fuses, 1 to 6 = fuses hydrogen, helium, carbon, neon, oxygen, silicon, 7 = white dwarf, 8 = neutron star, 9 = cloud of gas; done: how much of that stage is over, 0 to 1; temp: of the surface, in kelvin, 0 = does not shine. */
 struct Body { mass: f32, host: f32, goal: f32, orbit: f32, spin: vec3f, angle: f32, light: vec4f, heavy: vec4f, suns: f32, stage: f32, done: f32, temp: f32 }
 fn hash(p: vec3f) -> f32 { let v = vec3u(vec3i(floor(p)) + 32768) * vec3u(1597334677u, 3812015801u, 2798796415u); let h = (v.x ^ v.y ^ v.z) * 1597334677u; return f32((h ^ (h >> 16u)) & 0xffffffu) / 16777215.; }
 fn own(i: u32) -> f32 { return hash(vec3f(f32(i), 7., 3.)); }     // a number of its own for every star
@@ -99,11 +100,12 @@ struct Sum { @location(0) color: vec4f, @location(1) body: vec4f }
 }`
 const dots = (n: number) => common(n) + /* wgsl */ `
 /** dist: camera to what it looks at. That is the middle of the galaxy, or, the more pull there is, a star: on the way (part) from one to the next. */
-struct Lens { cam: Cam, dist: f32, time: f32, start: f32, goal: f32, part: f32, pull: f32, hole: f32, ring: f32, pan: vec3f }
+struct Lens { cam: Cam, dist: f32, time: f32, start: f32, goal: f32, part: f32, pull: f32, hole: f32, exact: f32, pan: vec3f }   // hole: number of the heaviest black hole + 1, 0 = there is none; exact: 1 = speeds near it are what someone far away would measure
 @group(0) @binding(0) var<uniform> lens: Lens;
 @group(0) @binding(1) var<storage, read> q: array<P>;
 @group(0) @binding(2) var<storage, read> made: array<vec4f>;   // w: radius of the star, 0 once another one has swallowed it, below 0 for a black hole: then it is the size of its shadow. After those, four for every star: how it is lit, see shine in main.ts
 @group(0) @binding(3) var<storage, read> body_of: array<Body>;
+@group(0) @binding(4) var<storage, read> paths: array<f32>;    // how light gets away from a black hole, see light.ts
 const DOT = ${.0095 * MANY ** -.2};     // radius of the point of light that a star is from far away
 struct V { @invariant @builtin(position) clip: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) color: vec3f, @location(2) @interpolate(flat) k: vec4f, @location(3) @interpolate(flat) who: u32 }
 const NONE = V(vec4f(0, 0, -1, 1), vec2f(0), vec3f(0), vec4f(0), 0u);
@@ -112,45 +114,55 @@ fn seen(i: u32) -> vec3f { return turn(lens.cam, q[i].pos + q[i].acc - lookAt())
 const RS = 1. / 2.598;   // the edge of the hole is smaller than its shadow: light that comes closer than 3 / 2 * sqrt(3) times that falls in too
 /** Middle of the shadow of black hole k. Light that goes along with its spin may pass closer, so the shadow sits a bit off to the other side. */
 fn shade(k: u32) -> vec3f { let c = seen(k); let rg = -made[k].w * RS * .5; let s = turn(lens.cam, body_of[k].spin); let most = length(s) + 1e-20; let a = min(most / (rg * ${LIGHT}.+ 1e-20), 1.); return c + vec3f(-s.y, s.x, 0.) / most * 2. * rg * a; }
-/** Where a star seems to be when its light passes a black hole on the way. Mass bends light by 4GM / (c^2 * distance), so it reaches us on two ways: around the near side (pushed outward) and around the far side (second). w: how much brighter that makes it. */
+${LOOK_UP}
+var<private> leaving: vec3f;   // the way the light sets out that reaches us, set by bent
+/** Where a star seems to be when its light passes a black hole on the way. Light reaches us on two ways: around the near side and around the far side (second). It follows the exact paths of light.ts, but for stars very far behind a hole, where 4GM / (c^2 * distance) is as good. w: how much brighter that makes it. */
 fn bent(o: vec3f, i: u32, second: bool) -> vec4f {
-  let none = vec4f(o, f32(!second)); if (lens.hole == 0.) { return none; } let k = u32(lens.hole) - 1u; let c = shade(k); if (k == i || made[k].w >= 0. || c.z < .002 || o.z <= c.z) { return none; }
-  let d = o.xy / o.z - c.xy / c.z; let a = length(d) + 1e-6; let ring = sqrt(2. * -made[k].w * RS * (o.z - c.z) / (c.z * o.z)); let u = a / ring; let root = sqrt(u * u + 4.);
-  let to = .5 * ring * select(u + root, u - root, second); let more = (u * u + 2.) / (2. * u * root) + select(.5, -.5, second); return vec4f((c.xy / c.z + d / a * to) * o.z, o.z, min(more, 4.));
+  leaving = -normalize(o); let none = vec4f(o, f32(!second)); if (lens.hole == 0.) { return none; } let k = u32(lens.hole) - 1u; if (k == i || made[k].w >= 0.) { return none; } let h = seen(k); if (h.z < .002) { return none; }
+  let rs = -made[k].w * RS; let away = o - h; let r = max(length(away), 1.02 * rs); let far = length(h); let to = -h / far; let up = away / r; let u = rs / r; let c = shade(k);
+  if (u < LEAST) {
+    if (o.z <= h.z) { return none; } let d = o.xy / o.z - c.xy / c.z; let a = length(d) + 1e-6; let ring = sqrt(2. * rs * (o.z - c.z) / (c.z * o.z)); let v = a / ring; let root = sqrt(v * v + 4.);
+    let there = .5 * ring * select(v + root, v - root, second); let more = (v * v + 2.) / (2. * v * root) + select(.5, -.5, second); return vec4f((c.xy / c.z + d / a * there) * o.z, o.z, min(more, 4.));
+  }
+  let front = dot(up, to); let mild = smoothstep(0., .6, front) * smoothstep(.12, .05, u); if (second && mild > .9) { return vec4f(0.); }   // in front of it and far from it: nothing is bent
+  var side = away - to * dot(away, to); side = side / (length(side) + 1e-9); if (second) { side = -side; } let turned = acos(clamp(front, -1., 1.)); let psi = select(turned, 6.2831853 - turned, second); let reach = r / sqrt(1. - u);
+  // the camera is not infinitely far away: find the angle at which the light comes in, so that it fits the path (Newton's method)
+  let plain = atan2(r * sin(turned), far - r * front); var at = select(plain, 2.7 * rs / far, second); var start = 0.; var steep = 0.;
+  for (var n = 0; n < 3; n++) {
+    start = leaves(u, psi + at); let next = leaves(u, psi + at + .03); let b = reach * sqrt(max(1. - start * start, 0.)); steep = (next - start) / .03; let slope = (reach * sqrt(max(1. - next * next, 0.)) - b) / .03 - far * cos(at);
+    at = clamp(at - (b - far * sin(at)) / min(slope, -.15 * far), 0., 1.4);
+  }
+  let more = clamp(-steep / max(sin(turned), .03), 0., 4.); let off = (c.xy - h.xy) / h.z * min(1., 3. * rs / (far * sin(at) + 1e-6)); if (!second) { at = mix(at, plain, mild); } let way = -to * cos(at) + side * sin(at); if (way.z < .02) { return vec4f(0.); }
+  let onward = to - up * front; leaving = up * start + onward / (length(onward) + 1e-9) * sqrt(max(1. - start * start, 0.)) * select(1., -1., second); return vec4f((way.xy / way.z + off) * o.z, o.z, mix(more, f32(!second), mild));
 }
-/** How the light of a star changes on its way out: 1 = not at all, less = redder and dimmer. Clocks run slower close to a mass (sqrt(1 - rs / r)) and at high speed, and what comes towards us looks bluer and brighter. A star and the hole can each be just below the speed of light and pass each other faster than that: held back here, or the light would turn negative and the glow would spread it as a black patch. */
-fn shifted(i: u32, o: vec3f) -> f32 {
-  if (lens.hole == 0.) { return 1.; } let k = u32(lens.hole) - 1u; if (k == i || made[k].w >= 0.) { return 1.; }
-  let deep = sqrt(max(1. + made[k].w * RS / max(distance(q[i].pos, q[k].pos), 1e-4), .0004)); var v = turn(lens.cam, q[i].vel - q[k].vel) / ${LIGHT}.; v *= min(1., .98 / (length(v) + 1e-20)); let b2 = dot(v, v);
-  return deep * sqrt(1. - b2) / (1. + dot(v, normalize(o)));
+/** How the light of a star changes on its way out: 1 = not at all, less = redder and dimmer. Clocks run slower close to a mass (sqrt(1 - rs / r)) and at high speed, and what sets out towards us looks bluer and brighter. A star and the hole can each be just below the speed of light and pass each other faster than that: held back here, or the light would turn negative and the glow would spread it as a black patch. */
+fn shifted(i: u32) -> f32 {
+  if (lens.hole == 0.) { return 1.; } let k = u32(lens.hole) - 1u; if (k == i || made[k].w >= 0.) { return 1.; } let d = q[i].pos - q[k].pos; let r = max(length(d), 1e-4);
+  let deep = sqrt(max(1. + made[k].w * RS / r, .0004)); var w = q[i].vel - q[k].vel; if (lens.exact > 0.) { w = (w + d / r * dot(w, d / r) * (1. / deep - 1.)) / deep; }   // what someone right there would measure
+  var v = turn(lens.cam, w) / ${LIGHT}.; v *= min(1., .98 / (length(v) + 1e-20)); return deep * sqrt(1. - dot(v, v)) / (1. - dot(v, leaving));
 }
 /** One star. grow: how far it has turned from a point (0) into a ball (1). body: the ball, otherwise the light around it. */
 fn star(v: u32, n: u32, body: bool) -> V {
   let second = n >= ${n}u; let i = n % ${n}u;
-  if (body && body_of[i].stage == 10.) { return NONE; }   // gas has no surface
-  let uv = vec2f(vec2u(v & 1u, v >> 1u)) * 2. - 1.; let hole = made[i].w < 0.; var real = seen(i); if (hole) { real = shade(i); } let way = bent(real, i, second); let o = way.xyz; if (o.z < .002 || way.w < .02) { return NONE; }
-  let wide = abs(made[i].w); if (wide < 2e-4 || (hole && !body && lens.ring == 0.) || (body && wide * ${AWAY} < .5 * DOT * 1.3 * o.z)) { return NONE; } let b = &body_of[i]; let shining = (*b).temp > 0.; let whole = min(1., wide / ${BALL * .12});
-  let px = FOCAL * .5 * lens.cam.size.y; let far = smoothstep(.12, .45, f32(i) / ${n}.); let h = own(i); let arm = clamp(q[i].heat, 0., 1.); let clear = clamp(1. + q[i].heat, 0., 1.); let hot = max(q[i].heat - 1., 0.); let shift = shifted(i, real);
-  let point = DOT * px / o.z; let most = DOT * px / ${AWAY} * 1.3; let ball = wide * px / o.z; let disc = (*b).stage == 10.; let gas = (*b).stage == 9. || disc; let first = gas && !disc && (*b).light.z == 0.; let grow = select(smoothstep(.5 * most, 1.5 * most, ball), 0., gas);   // gas has no surface
-  let there = select(smoothstep(.5, .53, o.z / lens.dist), smoothstep(.12, .3, o.z / lens.dist), disc);                                                                                              // stars right in front of the camera are in the way
+  let uv = vec2f(vec2u(v & 1u, v >> 1u)) * 2. - 1.; let hole = made[i].w < 0.; var real = seen(i); if (hole) { real = shade(i); }
+  let wide = abs(made[i].w); if (wide < 2e-4 || real.z < .002 || (hole && !body) || (body && wide * ${AWAY} < .5 * DOT * 1.3 * real.z)) { return NONE; }   // nothing to draw: before the costly part
+  let way = bent(real, i, second); let o = way.xyz; if (o.z < .002 || way.w < .02) { return NONE; }
+  let b = &body_of[i]; let shining = (*b).temp > 0.; let whole = min(1., wide / ${BALL * .12});
+  let px = FOCAL * .5 * lens.cam.size.y; let far = smoothstep(.12, .45, f32(i) / ${n}.); let h = own(i); let arm = clamp(q[i].heat, 0., 1.); let clear = clamp(1. + q[i].heat, 0., 1.); let hot = max(q[i].heat - 1., 0.); let shift = shifted(i);
+  let point = DOT * px / o.z; let most = DOT * px / ${AWAY} * 1.3; let ball = wide * px / o.z; let gas = (*b).stage == 9.; let first = gas && (*b).light.z == 0.; let grow = select(smoothstep(.5 * most, 1.5 * most, ball), 0., gas);   // gas has no surface
+  let there = smoothstep(.5, .53, o.z / lens.dist);                                                                                              // stars right in front of the camera are in the way
   let cold = glowing((*b).temp) * select(0., clamp(.8 * pow(weight(*b), .3), .5, 1.7), shining);   // a world that does not shine only glows when a crash heated it
   let glow = clamp(hot * shift, 0., 6.); let warm = mix(mix(cold, vec3f(1., .42, .10), min(glow * select(.3, 2., shining || gas), 1.)), vec3f(1., .88, .74), smoothstep(.8, 4., glow));     // rubbing heats: orange first, then white
   let tint = f32(!hole) * (1. + .5 * glow) * pow(min(shift, 1.6), 3.) * mix(warm * vec3f(1., .5, .2), warm, clamp(shift, 0., 1.));
   let grown = sqrt(clamp(way.w, .05, 4.)) * select(1., 1. + 8. * min(glow, 1.), gas); let size = grown * select(max(clamp(point, 1.5, max(most, 1.5)), ball * 3.4 * grow), ball + 1.5 / grown, body); if (there <= 0. || (body && grow <= 0.)) { return NONE; }
   let dot = ${MANY ** -.45} * way.w * mix(select(mix(vec3f(1., .55, .20), vec3f(.20, .42, 1.), far) * (.22 + mix(.5, 1.7, far) * arm) * select(vec3f(1.), vec3f(.30, .16, .22), gas), vec3f(.022, .024, .042), first), tint * select(1.5, .16, gas), min(max(glow, abs(1. - shift) * 3.), 1.)) * min(1., point * point / 2.25) * whole * clear;                  // old gold middle, young blue arms. first: gas from the big bang that was in no star yet, clear: below 1 while it is one bright fog with everything around it
   let center = o.xy / o.z * px * 2. / lens.cam.size;
-  if (hole && !body) { let wider = 1.12; return V(vec4f(center + uv * ball * wider * 2. / lens.cam.size, .002 / o.z, 1), uv * wider, vec3f(1., .72, .42) * .4, vec4f(1., 2., h, ball), i); }
-  if (disc) {   // hot gas: bluer and brighter where it comes towards us, redder and dimmer where it goes away or is deep down
-    let wide = max(point, 1.5); let light = glowing((*b).temp * shift) * (*b).done * pow(min(shift, 1.9), 3.) * ${MANY ** -.45} * .7 * way.w * min(1., point * point / 2.25) * smoothstep(0., .5, q[i].rho); if (body) { return NONE; }
-    return V(vec4f(center + uv * wide * 2. / lens.cam.size, .002 / o.z, 1), uv, light * there, vec4f(1., 0., h, 1.), i);
-  }
   return V(vec4f(center + uv * size * 2. / lens.cam.size, .002 / o.z, 1), uv * size / select(size, ball * grown, body), select(mix(dot, tint * .55, grow), tint, body) * select(there, 1., body), vec4f(size / (ball * grown), select(grow, grow * there, body), h, ball * grown), i);
 }
 @vertex fn light_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V { return star(v, i, false); }
 @vertex fn body_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V { return star(v, i, true); }
 /** A soft point from afar; from close by a corona that starts at the edge of the ball. The max is for a pixel right in the middle of a star: 0 / 0 there would spread through the glow as a big black square. */
 @fragment fn light(v: V) -> @location(0) vec4f {
-  if (v.k.y > 1.5) { let d = (length(v.uv) - 1.012) * v.k.w; return vec4f(v.color * exp(-d * d / (.5 + .00006 * v.k.w * v.k.w)) * (.65 + .35 * v.uv.x / 1.12), 0.); }   // light that went around the hole before it got away: a thin bright ring at the edge of its shadow
   let r2 = dot(v.uv, v.uv); if (r2 > 1.) { discard; } let edge = (1. - r2) * (1. - r2); let d = sqrt(r2) * v.k.x;
   let corona = smoothstep(.985, 1.02, d) * (.55 * exp((1. - d) * 6.) + .09 / max(d * d, .01)); return vec4f(v.color * edge * mix(1., corona, v.k.y), 0);
 }
@@ -288,6 +300,7 @@ export function createRenderer(gpu: GPUDevice, canvas: HTMLCanvasElement, partic
   ctx.configure({ device: gpu, format })
   const camera = gpu.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), lin = gpu.createSampler({ magFilter: 'linear', minFilter: 'linear' })
   const m = { dots: shader(gpu, 'dots', dots(count)), balls: shader(gpu, 'balls', balls(count)), smooth: shader(gpu, 'smooth', smoothing(count)), shade: shader(gpu, 'shade', shading(count)), bloom: shader(gpu, 'bloom', bloom), print: shader(gpu, 'print', printing(count)) }
+  const table = paths(), light = gpu.createBuffer({ size: table.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); gpu.queue.writeBuffer(light, 0, table)
   const add: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } }
 
   const screen = (module: GPUShaderModule, target: GPUTextureFormat) => gpu.createRenderPipeline({ layout: 'auto', vertex: { module, entryPoint: 'full' }, fragment: { module, targets: [{ format: target }] } })
@@ -296,7 +309,7 @@ export function createRenderer(gpu: GPUDevice, canvas: HTMLCanvasElement, partic
   const splatPipe = gpu.createRenderPipeline({ layout: 'auto', vertex: { module: m.balls, entryPoint: 'ball' }, fragment: { module: m.balls, entryPoint: 'splat', targets: [{ format: HDR, blend: add }, { format: HDR, blend: add }] }, primitive: { topology: 'triangle-strip' } })
   // stars: first the outlines of the balls, for the depth (nearer = bigger number), then their surface where nothing is in front, then their light on top
   const starPipe = (vertex: string, entryPoint: string, blend: GPUBlendState | undefined, depthCompare: GPUCompareFunction) => gpu.createRenderPipeline({ layout: starLayout, vertex: { module: m.dots, entryPoint: vertex }, fragment: { module: m.dots, entryPoint, targets: [{ format: HDR, blend, writeMask: entryPoint === 'shape' ? 0 : GPUColorWrite.ALL }] }, primitive: { topology: 'triangle-strip' }, depthStencil: { format: 'depth32float', depthCompare, depthWriteEnabled: entryPoint === 'shape' } })
-  const starGroup = gpu.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }, { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }, { binding: 2, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } }, { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } }] }), starLayout = gpu.createPipelineLayout({ bindGroupLayouts: [starGroup] })
+  const starGroup = gpu.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }, { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }, { binding: 2, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } }, { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } }, { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }] }), starLayout = gpu.createPipelineLayout({ bindGroupLayouts: [starGroup] })
   const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, starPipes = [starPipe('body_vertex', 'shape', undefined, 'greater'), starPipe('body_vertex', 'body', { color: over, alpha: over }, 'equal'), starPipe('light_vertex', 'light', add, 'greater-equal')]
   // twice across and down: first wide, then narrow to clean up the streaks of the first round
   const smoothPipes = [[1, 0, .045], [0, 1, .045], [1, 0, .02], [0, 1, .02]].map(([DX, DY, WIDTH]) => compute(m.smooth, 'melt', { DX, DY, WIDTH }))
@@ -314,7 +327,7 @@ export function createRenderer(gpu: GPUDevice, canvas: HTMLCanvasElement, partic
     const size = (k: number) => [Math.ceil(Math.max(1, w >> k) / 8), Math.ceil(Math.max(1, h >> k) / 8)] as const
     return {
       w, h, depth, near, colors, body, scene, free: () => all.forEach(t => t.destroy()),
-      stars: gpu.createBindGroup({ layout: starGroup, entries: [camera, particles, made, bodies].map((buffer, binding) => ({ binding, resource: { buffer } })) }), surface: bind(surfacePipe, { 0: camera, 1: particles }), splat: bind(splatPipe, { 0: camera, 1: particles, 2: near }),
+      stars: gpu.createBindGroup({ layout: starGroup, entries: [camera, particles, made, bodies, light].map((buffer, binding) => ({ binding, resource: { buffer } })) }), surface: bind(surfacePipe, { 0: camera, 1: particles }), splat: bind(splatPipe, { 0: camera, 1: particles, 2: near }),
       smooth: smoothPipes.map((pipe, i) => ({ pipe, group: bind(pipe, { 0: camera, 1: i % 2 ? spare : near, 2: i % 2 ? near : spare }), size: size(0) })),
       shade: bind(shadePipe, { 0: camera, 1: near, 2: colors, 3: body }),
       bloom: [
@@ -326,10 +339,10 @@ export function createRenderer(gpu: GPUDevice, canvas: HTMLCanvasElement, partic
   }
   let now: ReturnType<typeof build> | undefined
 
-  return function draw(enc: GPUCommandEncoder, { yaw, pitch, dist, from, to, move, pull, pan, hole, ring, sky }: Lens, deep: Deep, sharp = 1) {
+  return function draw(enc: GPUCommandEncoder, { yaw, pitch, dist, from, to, move, pull, pan, hole, exact, balls, sky }: Lens, deep: Deep, sharp = 1) {
     const k = sharp * Math.min(devicePixelRatio, 2, Math.sqrt(MAX_PIXELS / (innerWidth * innerHeight))), w = Math.max(1, Math.round(innerWidth * k)), h = Math.max(1, Math.round(innerHeight * k))
     if (!now || now.w !== w || now.h !== h) { now?.free(); canvas.width = w; canvas.height = h; now = build(w, h) }
-    gpu.queue.writeBuffer(camera, 0, new Float32Array([yaw, pitch, w, h, dist, performance.now() / 1000, from, to, move, pull, hole + 1, +ring, ...pan, 0])); const g = now
+    gpu.queue.writeBuffer(camera, 0, new Float32Array([yaw, pitch, w, h, dist, performance.now() / 1000, from, to, move, pull, hole + 1, +exact, ...pan, 0])); const g = now
     const render = (name: string, views: GPUTextureView[], pipe: GPURenderPipeline, group: GPUBindGroup, instances = 0, depth?: GPUTextureView) => {
       const r = enc.beginRenderPass({ timestampWrites: timer.pass(name), colorAttachments: views.map(view => ({ view, loadOp: 'clear', storeOp: 'store' })), depthStencilAttachment: depth && { view: depth, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' } })
       r.setPipeline(pipe); r.setBindGroup(0, group); if (instances) r.draw(4, instances); else r.draw(3); r.end()
@@ -339,7 +352,7 @@ export function createRenderer(gpu: GPUDevice, canvas: HTMLCanvasElement, partic
     }
     if (loose) {
       const r = enc.beginRenderPass({ timestampWrites: timer.pass('stars'), colorAttachments: [{ view: g.scene, loadOp: 'clear', storeOp: 'store', clearValue: [...sky, 1] }], depthStencilAttachment: { view: g.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } })
-      r.setBindGroup(0, g.stars); if (deep.cover < 1) for (const pipe of starPipes) { r.setPipeline(pipe); r.draw(4, hole >= 0 ? count * 2 : count) } deep.draw(r, w, h); r.end()   // deep: inside of a star nothing else can be seen; behind a black hole every star shows twice
+      r.setBindGroup(0, g.stars); if (deep.cover < 1) for (const pipe of starPipes) { r.setPipeline(pipe); r.draw(4, hole >= 0 && (balls || pipe === starPipes[2]) ? count * 2 : count) } deep.draw(r, w, h); r.end()   // deep: inside of a star nothing else can be seen; behind a black hole every star shows twice, balls that are big enough to see only when stars merge
     } else {
       render('surface', [g.near], surfacePipe, g.surface, count, g.depth)
       render('splat', [g.colors, g.body], splatPipe, g.splat, count)
