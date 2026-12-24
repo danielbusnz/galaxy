@@ -1,6 +1,6 @@
 # Galaxy
 
-A galaxy of 45,000 stars, simulated live on your graphics card in the browser (WebGPU).
+A galaxy of 200,000 stars and planets, simulated live on your graphics card in the browser (WebGPU).
 
 Live: https://danielbusnz.github.io/galaxy/
 
