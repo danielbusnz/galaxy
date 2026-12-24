@@ -469,7 +469,11 @@ function slider(name: string, start: number) {
   input.ondblclick = () => { input.value = String(start); input.dispatchEvent(new Event('input')) }   // a double click puts it back
   return input
 }
-const pace = slider('pace', Math.sqrt(USUAL / FASTEST)), dials = Object.entries(DIALS).map(([name, [from, to, start, room]]) => ({ to, input: slider(name, start), get value() { return from + (to - from) * this.input.valueAsNumber ** room } }))
+const pace = slider('pace', Math.sqrt(USUAL / FASTEST)), dials = Object.entries(DIALS).map(([name, [from, to, start, room]]) => ({ to, input: slider(name, start), get value() { return from + (to - from) * this.input.valueAsNumber ** room }, reset() { this.input.value = String(start); this.input.style.setProperty('--at', this.input.value) } }))
+/** Has a slider been moved since the galaxy was last new? Then it may look like anything. */
+let touched = false; for (const { input } of dials) input.addEventListener('input', () => { touched = true })
+/** The values of nature, where the sliders start: gravity as the masses and orbits of the stars need it, and stars that neither push, drag nor stick, as they are far too small to meet. */
+const natural = () => { for (const dial of dials) dial.reset(); now = wanted() }
 /** What the simulation should run with. The pace is squared, so that slow speeds, where small differences show, get more room. */
 const wanted = () => [.004 * (LOOSE ? FASTEST * pace.valueAsNumber ** 2 : 1), ...dials.map(dial => dial.value)]
 /** Do stars push and drag each other? Not while density is at the right end and thickness at the left. */
@@ -529,6 +533,7 @@ panButton.onclick = () => {
 const bangButton = document.querySelector<HTMLButtonElement>('#bang')!, clockFace = document.querySelector<HTMLElement>('#age')!, fogPass = LOOSE ? pass('fog') : undefined
 let age = 0, riding = false, faded = 0   // riding: the camera comes closer as space grows, until you scroll
 bangButton.onclick = () => {
+  natural(); touched = false
   pit.on = false; holeButton.ariaPressed = 'false'
   gpu.queue.writeBuffer(particles, 0, fog(data, armsWait(), beginning())); age = AGES.first; riding = true; homing = false; sticky = false; deep.goal = deep.dive = 0; now[4] = 0
   Object.assign(lens, { pull: 0, pan: [0, 0, 0], hole: -1, from: 0, to: 0, move: 1 }); clearTimeout(faded)
@@ -539,16 +544,17 @@ function once(...steps: { pipe: GPUComputePipeline; groups: number; times?: numb
   const enc = gpu.createCommandEncoder(), c = enc.beginComputePass(); c.setBindGroup(0, group); for (const { pipe, groups, times = 1 } of steps) { c.setPipeline(pipe); for (let k = 0; k < times; k++) c.dispatchWorkgroups(groups) } c.end(); gpu.queue.submit([enc.finish()])
 }
 /** The plain galaxy, with its arms. */
-function begin() { gpu.queue.writeBuffer(particles, 0, data); gpu.queue.writeBuffer(clock, 0, new Float32Array([...now, 0, 0, 0, ...space, ...new Array(12).fill(0)])); once({ ...pass('settle'), times: 80 }, pass('wind')) }
+function begin() { touched = false; gpu.queue.writeBuffer(particles, 0, data); gpu.queue.writeBuffer(clock, 0, new Float32Array([...now, 0, 0, 0, ...space, ...new Array(12).fill(0)])); once({ ...pass('settle'), times: 80 }, pass('wind')) }
 // The black hole: the star in the middle becomes one, in the galaxy as it is, with all its stars and worlds. Now and then a star cluster comes too close. Pressing the button again brings the plain galaxy back.
 const holeButton = document.querySelector<HTMLButtonElement>('#hole')!, digPass = LOOSE ? pass('dig') : undefined, lurePass = LOOSE ? pass('lure') : undefined, NEAR = 1.15
 const pit = { on: false, time: 0, next: 0, turn: -1, since: 0, start: false, x: [0, 0, 0], v: [0, 0, 0] }
 /** Everything the shaders have to know, see struct Dials. */
 const settings = () => { const sliced = LOOSE && !age && (calmNow() || (pit.on && now[4] < .001)); return new Float32Array([...now, 0, +isWet(), age, ...space.slice(0, 7), sliced ? 1 + tick % SLICES : 0, ...space.slice(8, 11), near() ? (lens.pull > .05 || lens.dist < .7 ? 2 : 1) : 0, pit.on ? pit.time : 0, +pit.start, Math.max(pit.turn, 0), pit.on && pit.turn >= 0 && pit.since < 2.5 ? PREY.pull : 0, ...pit.x, pit.on && pit.turn >= 0 ? pit.since : 0, ...pit.v, tick % 2 * 2, tick % TURNS, 0, 0, 0]) }   // tick % 2: gas rubs in every second step, twice as hard
 holeButton.onclick = () => {
+  natural()
   const story = age > 0; age = deep.goal = deep.dive = 0; space = CALM_SPACE; riding = homing = false; clearTimeout(faded); clockFace.style.opacity = '0'; pit.on = !pit.on; holeButton.ariaPressed = String(pit.on); lens.sky = [0, 0, 0]
-  if (!pit.on) { Object.assign(lens, { pull: 0, pan: [0, 0, 0], hole: -1, from: 0, to: 0, move: 1 }); sticky = false; now = wanted(); want = AWAY; begin(); return }
-  Object.assign(pit, { time: 1e-4, next: 2.5, turn: -1, since: 0, start: false }); if (story) { now = wanted(); begin() }
+  if (!pit.on) { Object.assign(lens, { pull: 0, pan: [0, 0, 0], hole: -1, from: 0, to: 0, move: 1 }); sticky = false; want = AWAY; begin(); return }
+  Object.assign(pit, { time: 1e-4, next: 2.5, turn: -1, since: 0, start: false }); if (story || touched) { sticky = false; begin() }
   Object.assign(lens, { from: lens.to, to: 0, move: 0, hole: 0, exact: true }); want = NEAR; now[1] = pitGravity(); gpu.queue.writeBuffer(clock, 0, settings()); once(digPass!); say('A black hole in the middle of the galaxy')
 }
 const say = (text: string) => { clearTimeout(faded); clockFace.hidden = false; clockFace.style.opacity = '1'; clockFace.textContent = text; faded = window.setTimeout(() => { clockFace.style.opacity = '0' }, 6000) }
