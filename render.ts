@@ -13,9 +13,9 @@ import { LOOK_UP, paths } from './light'
 const BLOOM_LEVELS = 6, MAX_PIXELS = 3e6   // big windows are drawn a little coarser to keep the speed
 export const HDR: GPUTextureFormat = 'rgba16float'
 
-/** How many stars and worlds the galaxy has. Phones get the smallest number, and a computer that cannot keep up goes down one step (see main.ts). ?stars=500000 behind the address asks for another number, up to half a million. */
-export const STEPS_DOWN = [200000, 100000, 45000], ASKED = Math.min(Math.floor(Number(new URLSearchParams(location.search).get('stars'))) || 0, 5e5)
-export const STARS = ASKED >= 1000 ? ASKED : Number(sessionStorage.getItem('stars')) || STEPS_DOWN[matchMedia('(pointer: coarse)').matches ? 2 : 0]
+/** How many stars and worlds the galaxy has. Phones get the smallest number, and a computer that cannot keep up goes down one step (see main.ts). ?stars=1000000 behind the address asks for another number, up to a million. */
+export const STEPS_DOWN = [500000, 200000, 100000, 45000], ASKED = Math.min(Math.floor(Number(new URLSearchParams(location.search).get('stars'))) || 0, 1e6)
+export const STARS = ASKED >= 1000 ? ASKED : Number(sessionStorage.getItem('stars')) || STEPS_DOWN[matchMedia('(pointer: coarse)').matches ? 3 : 0]
 const MANY = STARS / 4500, FINE = 1 / Math.cbrt(MANY) // the look was tuned with 4500 stars: with more of them each one is smaller and has less mass
 export const SUNS = STARS * 2.33               // mass of all of them together, in suns
 export const AWAY = 4.6, BALL = .0028 * FINE   // camera to the galaxy: more = smaller on screen; radius of a star
@@ -25,7 +25,7 @@ export const LIGHT = 5
 /** Radius of a ball made of `mass` stars. The same in TypeScript and in the shaders. */
 export const size = (mass: number) => BALL + GROWTH * FINE * (Math.cbrt(mass) - 1)
 export const LIQUID_AWAY = 3                    // camera to the middle of the liquid
-export interface Lens { yaw: number; pitch: number; dist: number; from: number; to: number; move: number; pull: number; pan: number[]; hole: number; exact: boolean; balls: boolean; sky: number[] }
+export interface Lens { yaw: number; pitch: number; dist: number; from: number; to: number; move: number; pull: number; pan: number[]; hole: number; exact: boolean; sky: number[] }
 
 /** From the world to the view of the camera and back. Also used by the simulation, to know which stars are under the mouse. */
 export const FOCAL = 1.7, TURN = /* wgsl */ `struct Cam { yaw: f32, pitch: f32, size: vec2f }
@@ -98,17 +98,24 @@ struct Sum { @location(0) color: vec4f, @location(1) body: vec4f }
   let front = textureLoad(surface, vec2i(v.clip.xy), 0).x; let w = h * h * exp(-max(v.z - R - front, 0.) / .05);   // colour comes from what lies near the surface
   return Sum(vec4f(v.color * w, w), vec4f(2. * R * sqrt(h) * .18, v.heat * w, 0, 0));                               // .18: the balls overlap, count their water once
 }`
-const dots = (n: number) => common(n) + /* wgsl */ `
+const SMALL = 5, UNIT = 2 ** 14   // up to how many pixels a star is just a point; the smallest step of light that is added
+const LENS = /* wgsl */ `
 /** dist: camera to what it looks at. That is the middle of the galaxy, or, the more pull there is, a star: on the way (part) from one to the next. */
 struct Lens { cam: Cam, dist: f32, time: f32, start: f32, goal: f32, part: f32, pull: f32, hole: f32, exact: f32, pan: vec3f }   // hole: number of the heaviest black hole + 1, 0 = there is none; exact: 1 = speeds near it are what someone far away would measure
+/** A star as it is drawn. at: middle on the screen, depth, half its width in pixels; who: its number; k: that width over the radius of the ball, how much of a ball it is, its own number from 0 to 1, radius of the ball in pixels. */
+struct Item { at: vec4f, color: vec3f, who: u32, k: vec4f }
+struct Point { at: vec2f, depth: f32, size: f32, color: vec3f, rest: f32 }`
+const sorting = (n: number) => common(n) + LENS + /* wgsl */ `
 @group(0) @binding(0) var<uniform> lens: Lens;
 @group(0) @binding(1) var<storage, read> q: array<P>;
 @group(0) @binding(2) var<storage, read> made: array<vec4f>;   // w: radius of the star, 0 once another one has swallowed it, below 0 for a black hole: then it is the size of its shadow. After those, four for every star: how it is lit, see shine in main.ts
 @group(0) @binding(3) var<storage, read> body_of: array<Body>;
 @group(0) @binding(4) var<storage, read> paths: array<f32>;    // how light gets away from a black hole, see light.ts
 const DOT = ${.0095 * MANY ** -.2};     // radius of the point of light that a star is from far away
-struct V { @invariant @builtin(position) clip: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) color: vec3f, @location(2) @interpolate(flat) k: vec4f, @location(3) @interpolate(flat) who: u32 }
-const NONE = V(vec4f(0, 0, -1, 1), vec2f(0), vec3f(0), vec4f(0), 0u);
+@group(0) @binding(5) var<storage, read_write> bodies: array<Item>;
+@group(0) @binding(6) var<storage, read_write> lights: array<Item>;
+@group(0) @binding(7) var<storage, read_write> points: array<Point>;
+@group(0) @binding(8) var<storage, read_write> many: array<atomic<u32>, 12>;   // how many of each, in the way the draw calls want it: 1 = bodies, 5 = lights, 8 = groups of 64 points, 11 = points
 ${STAR}fn lookAt() -> vec3f { return mix(q[u32(lens.start)].pos, q[u32(lens.goal)].pos, lens.part) * lens.pull + lens.pan; }
 fn seen(i: u32) -> vec3f { return turn(lens.cam, q[i].pos + q[i].acc - lookAt()) + vec3f(0, 0, lens.dist); }   // from the camera
 const RS = 1. / 2.598;   // the edge of the hole is smaller than its shadow: light that comes closer than 3 / 2 * sqrt(3) times that falls in too
@@ -118,7 +125,7 @@ ${LOOK_UP}
 var<private> leaving: vec3f;   // the way the light sets out that reaches us, set by bent
 /** Where a star seems to be when its light passes a black hole on the way. Light reaches us on two ways: around the near side and around the far side (second). It follows the exact paths of light.ts, but for stars very far behind a hole, where 4GM / (c^2 * distance) is as good. w: how much brighter that makes it. */
 fn bent(o: vec3f, i: u32, second: bool) -> vec4f {
-  leaving = -normalize(o); let none = vec4f(o, f32(!second)); if (lens.hole == 0.) { return none; } let k = u32(lens.hole) - 1u; if (k == i || made[k].w >= 0.) { return none; } let h = seen(k); if (h.z < .002) { return none; }
+  leaving = -normalize(o); let none = vec4f(o, f32(!second)); if (lens.hole <= 0.) { return none; } let k = u32(lens.hole) - 1u; if (k == i || made[k].w >= 0.) { return none; } let h = seen(k); if (h.z < .002) { return none; }
   let rs = -made[k].w * RS; let away = o - h; let r = max(length(away), 1.02 * rs); let far = length(h); let to = -h / far; let up = away / r; let u = rs / r; let c = shade(k);
   if (u < LEAST) {
     if (o.z <= h.z) { return none; } let d = o.xy / o.z - c.xy / c.z; let a = length(d) + 1e-6; let ring = sqrt(2. * rs * (o.z - c.z) / (c.z * o.z)); let v = a / ring; let root = sqrt(v * v + 4.);
@@ -137,16 +144,15 @@ fn bent(o: vec3f, i: u32, second: bool) -> vec4f {
 }
 /** How the light of a star changes on its way out: 1 = not at all, less = redder and dimmer. Clocks run slower close to a mass (sqrt(1 - rs / r)) and at high speed, and what sets out towards us looks bluer and brighter. A star and the hole can each be just below the speed of light and pass each other faster than that: held back here, or the light would turn negative and the glow would spread it as a black patch. */
 fn shifted(i: u32) -> f32 {
-  if (lens.hole == 0.) { return 1.; } let k = u32(lens.hole) - 1u; if (k == i || made[k].w >= 0.) { return 1.; } let d = q[i].pos - q[k].pos; let r = max(length(d), 1e-4);
+  if (lens.hole <= 0.) { return 1.; } let k = u32(lens.hole) - 1u; if (k == i || made[k].w >= 0.) { return 1.; } let d = q[i].pos - q[k].pos; let r = max(length(d), 1e-4);
   let deep = sqrt(max(1. + made[k].w * RS / r, .0004)); var w = q[i].vel - q[k].vel; if (lens.exact > 0.) { w = (w + d / r * dot(w, d / r) * (1. / deep - 1.)) / deep; }   // what someone right there would measure
   var v = turn(lens.cam, w) / ${LIGHT}.; v *= min(1., .98 / (length(v) + 1e-20)); return deep * sqrt(1. - dot(v, v)) / (1. - dot(v, leaving));
 }
-/** One star. grow: how far it has turned from a point (0) into a ball (1). body: the ball, otherwise the light around it. */
-fn star(v: u32, n: u32, body: bool) -> V {
-  let second = n >= ${n}u; let i = n % ${n}u;
-  let uv = vec2f(vec2u(v & 1u, v >> 1u)) * 2. - 1.; let hole = made[i].w < 0.; var real = seen(i); if (hole) { real = shade(i); }
-  let wide = abs(made[i].w); if (wide < 2e-4 || real.z < .002 || (hole && !body) || (body && wide * ${AWAY} < .5 * DOT * 1.3 * real.z)) { return NONE; }   // nothing to draw: before the costly part
-  let way = bent(real, i, second); let o = way.xyz; if (o.z < .002 || way.w < .02) { return NONE; }
+/** Works out what one star looks like, once for the whole picture, and puts it on the lists it belongs to: its ball, the light around it, or, if it is only a few pixels wide, a point. grow: how far it has turned from a point (0) into a ball (1). */
+fn sort_one(i: u32, second: bool) {
+  let hole = made[i].w < 0.; var real = seen(i); if (hole) { real = shade(i); }
+  let wide = abs(made[i].w); if (wide < 2e-4 || real.z < .002) { return; }   // nothing to draw: before the costly part
+  let way = bent(real, i, second); let o = way.xyz; if (o.z < .002 || way.w < .02) { return; }
   let b = &body_of[i]; let shining = (*b).temp > 0.; let whole = min(1., wide / ${BALL * .12});
   let px = FOCAL * .5 * lens.cam.size.y; let far = smoothstep(.12, .45, f32(i) / ${n}.); let h = own(i); let arm = clamp(q[i].heat, 0., 1.); let clear = clamp(1. + q[i].heat, 0., 1.); let hot = max(q[i].heat - 1., 0.); let shift = shifted(i);
   let point = DOT * px / o.z; let most = DOT * px / ${AWAY} * 1.3; let ball = wide * px / o.z; let gas = (*b).stage == 9.; let first = gas && (*b).light.z == 0.; let grow = select(smoothstep(.5 * most, 1.5 * most, ball), 0., gas);   // gas has no surface
@@ -154,13 +160,45 @@ fn star(v: u32, n: u32, body: bool) -> V {
   let cold = glowing((*b).temp) * select(0., clamp(.8 * pow(weight(*b), .3), .5, 1.7), shining);   // a world that does not shine only glows when a crash heated it
   let glow = clamp(hot * shift, 0., 6.); let warm = mix(mix(cold, vec3f(1., .42, .10), min(glow * select(.3, 2., shining || gas), 1.)), vec3f(1., .88, .74), smoothstep(.8, 4., glow));     // rubbing heats: orange first, then white
   let tint = f32(!hole) * (1. + .5 * glow) * pow(min(shift, 1.6), 3.) * mix(warm * vec3f(1., .5, .2), warm, clamp(shift, 0., 1.));
-  let grown = sqrt(clamp(way.w, .05, 4.)) * select(1., 1. + 8. * min(glow, 1.), gas); let size = grown * select(max(clamp(point, 1.5, max(most, 1.5)), ball * 3.4 * grow), ball + 1.5 / grown, body); if (there <= 0. || (body && grow <= 0.)) { return NONE; }
-  let dot = ${MANY ** -.45} * way.w * mix(select(mix(vec3f(1., .55, .20), vec3f(.20, .42, 1.), far) * (.22 + mix(.5, 1.7, far) * arm) * select(vec3f(1.), vec3f(.30, .16, .22), gas), vec3f(.022, .024, .042), first), tint * select(1.5, .16, gas), min(max(glow, abs(1. - shift) * 3.), 1.)) * min(1., point * point / 2.25) * whole * clear;                  // old gold middle, young blue arms. first: gas from the big bang that was in no star yet, clear: below 1 while it is one bright fog with everything around it
-  let center = o.xy / o.z * px * 2. / lens.cam.size;
-  return V(vec4f(center + uv * size * 2. / lens.cam.size, .002 / o.z, 1), uv * size / select(size, ball * grown, body), select(mix(dot, tint * .55, grow), tint, body) * select(there, 1., body), vec4f(size / (ball * grown), select(grow, grow * there, body), h, ball * grown), i);
+  let grown = sqrt(clamp(way.w, .05, 4.)) * select(1., 1. + 8. * min(glow, 1.), gas); if (there <= 0.) { return; }
+  let dot = ${MANY ** -.45} * way.w * mix(select(mix(vec3f(1., .55, .20), vec3f(.20, .42, 1.), far) * (.22 + mix(.5, 1.7, far) * arm) * select(vec3f(1.), vec3f(.30, .16, .22), gas), vec3f(.022, .024, .042), first), tint * select(1.5, .16, gas), min(max(glow, abs(1. - shift) * 3.), 1.)) * min(${Math.min(1, (2e5 / STARS) ** .4)}, point * point / 2.25) * whole * clear;                  // old gold middle, young blue arms. first: gas from the big bang that was in no star yet, clear: below 1 while it is one bright fog with everything around it
+  let center = o.xy / o.z * px * 2. / lens.cam.size; let depth = .002 / o.z; let k = grow * there;
+  if (grow > 0.) { let size = ball * grown + 1.5; if (all(abs(center) < 1. + size * 2. / lens.cam.size)) { let at = atomicAdd(&many[1], 1u); if (at < ${n}u) { bodies[at] = Item(vec4f(center, depth, size), tint, i, vec4f(size / (ball * grown), grow, h, ball * grown)); } else { atomicSub(&many[1], 1u); } } }
+  let color = mix(dot, tint * ${.55 * Math.min(1, (STARS / 2e5) ** -.6)}, grow) * there; let size = grown * max(clamp(point, 1.5, max(most, 1.5)), ball * 3.4 * grow); if (hole || max(color.r, max(color.g, color.b)) < 1e-5 || any(abs(center) >= 1. + size * 2. / lens.cam.size)) { return; }
+  if (grow == 0. && size <= ${SMALL}) { let at = atomicAdd(&many[11], 1u); points[at] = Point((center * vec2f(.5, -.5) + .5) * lens.cam.size, depth, size, color, 0.); if (at % 64u == 0u) { atomicAdd(&many[8], 1u); } return; }
+  let at = atomicAdd(&many[5], 1u); if (at < ${n}u) { lights[at] = Item(vec4f(center, depth, size), color, i, vec4f(size / (ball * grown), k, h, ball * grown)); } else { atomicSub(&many[5], 1u); }
 }
-@vertex fn light_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V { return star(v, i, false); }
-@vertex fn body_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> V { return star(v, i, true); }
+@compute @workgroup_size(64) fn sort(@builtin(global_invocation_id) id: vec3u) { if (id.x >= ${n}u) { return; } sort_one(id.x, false); if (lens.hole > 0.) { sort_one(id.x, true); } }   // behind a black hole every star shows twice
+`
+/** Small stars: straight into the picture, without triangles. Light only adds up, so the order does not matter. Whole numbers, because those can be added by many at once. */
+const splatting = (n: number) => common(n) + LENS + /* wgsl */ `
+@group(0) @binding(0) var<uniform> lens: Lens;
+@group(0) @binding(1) var<storage, read> points: array<Point>;
+@group(0) @binding(2) var<storage, read> many: array<u32, 12>;
+@group(0) @binding(3) var<storage, read_write> sum: array<atomic<u32>>;
+@group(0) @binding(4) var depth: texture_depth_2d;
+@compute @workgroup_size(64) fn put(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= many[11]) { return; } let p = points[id.x]; let size = vec2i(lens.cam.size); let low = max(vec2i(ceil(p.at - p.size - .5)), vec2i(0)); let high = min(vec2i(floor(p.at + p.size - .5)), size - 1); let balls = many[1] > 0u;
+  for (var y = low.y; y <= high.y; y++) { for (var x = low.x; x <= high.x; x++) {
+    let d = (vec2f(vec2i(x, y)) + .5 - p.at) / p.size; let r2 = dot(d, d); if (r2 >= 1. || (balls && textureLoad(depth, vec2i(x, y), 0) > p.depth)) { continue; }   // behind a ball
+    let c = vec3u(min(p.color * (1. - r2) * (1. - r2), vec3f(16.)) * ${UNIT}. + .5); let at = u32(y * size.x + x) * 3u;
+    if (c.r > 0u) { atomicAdd(&sum[at], c.r); } if (c.g > 0u) { atomicAdd(&sum[at + 1u], c.g); } if (c.b > 0u) { atomicAdd(&sum[at + 2u], c.b); }
+  } }
+}`
+const adding = (n: number) => common(n) + LENS + /* wgsl */ `
+@group(0) @binding(0) var<uniform> lens: Lens;
+@group(0) @binding(1) var<storage, read> sum: array<u32>;
+@fragment fn added(f: Full) -> @location(0) vec4f { let p = vec2u(f.pos.xy); let at = (p.y * u32(lens.cam.size.x) + p.x) * 3u; return vec4f(min(vec3f(vec3u(sum[at], sum[at + 1u], sum[at + 2u])) / ${UNIT}., vec3f(6e4)), 0.); }`
+const dots = (n: number) => common(n) + LENS + /* wgsl */ `
+@group(0) @binding(0) var<uniform> lens: Lens;
+@group(0) @binding(1) var<storage, read> items: array<Item>;
+@group(0) @binding(2) var<storage, read> made: array<vec4f>;
+@group(0) @binding(3) var<storage, read> body_of: array<Body>;
+struct V { @invariant @builtin(position) clip: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) color: vec3f, @location(2) @interpolate(flat) k: vec4f, @location(3) @interpolate(flat) who: u32 }
+${STAR}/** Four corners around everything on the list. */
+@vertex fn corner(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> V {
+  let o = items[n]; let uv = vec2f(vec2u(v & 1u, v >> 1u)) * 2. - 1.; return V(vec4f(o.at.xy + uv * o.at.w * 2. / lens.cam.size, o.at.z, 1.), uv, o.color, o.k, o.who);
+}
 /** A soft point from afar; from close by a corona that starts at the edge of the ball. The max is for a pixel right in the middle of a star: 0 / 0 there would spread through the glow as a big black square. */
 @fragment fn light(v: V) -> @location(0) vec4f {
   let r2 = dot(v.uv, v.uv); if (r2 > 1.) { discard; } let edge = (1. - r2) * (1. - r2); let d = sqrt(r2) * v.k.x;
@@ -180,7 +218,7 @@ fn grains(p: vec3f) -> f32 {
 }
 /** Only the outline, for the depth: so the costly surface is worked out once per pixel, for the nearest star. */
 @fragment fn shape(v: V) {
-  if (length(v.uv) > 1. || v.k.y < fract(52.9829189 * fract(dot(v.clip.xy, vec2f(.06711056, .00583715))))) { discard; }                             // stars that appear or make way do so grain by grain
+  if (length(v.uv) * v.k.x > 1. || v.k.y < fract(52.9829189 * fract(dot(v.clip.xy, vec2f(.06711056, .00583715))))) { discard; }                             // stars that appear or make way do so grain by grain
 }
 /** A world that does not shine: what it looks like follows from its elements and from how warm it is there. n: which way this place faces, p: the same on the turning surface, y: 1 = north pole. */
 fn world(i: u32, n: vec3f, p: vec3f, y: f32, px: f32) -> vec3f {
@@ -211,8 +249,8 @@ fn world(i: u32, n: vec3f, p: vec3f, y: f32, px: f32) -> vec3f {
 }
 /** The surface of a sun: boiling gas, dark spots, bright threads, darker and redder towards the edge. It turns with the spin of the star. turned: the axis, and how far. */
 @fragment fn body(v: V) -> @location(0) vec4f {
-  let r = length(v.uv); let px = v.k.w; let solid = 1. - smoothstep(1. - 1.5 / px, 1., r);
-  let mu = sqrt(max(1. - r * r, 0.)); let n = turnBack(lens.cam, vec3f(v.uv, -mu)); let me = &body_of[v.who]; let a = (*me).angle; let axis = (*me).spin / (length((*me).spin) + 1e-20); let east = normalize(cross(axis, vec3f(.31, .2, .93))); let m = vec3f(dot(n, east), dot(n, axis), dot(n, cross(axis, east))); let seed = v.k.z * 90.;
+  let uv = v.uv * v.k.x; let r = length(uv); let px = v.k.w; let solid = 1. - smoothstep(1. - 1.5 / px, 1., r);
+  let mu = sqrt(max(1. - r * r, 0.)); let n = turnBack(lens.cam, vec3f(uv, -mu)); let me = &body_of[v.who]; let a = (*me).angle; let axis = (*me).spin / (length((*me).spin) + 1e-20); let east = normalize(cross(axis, vec3f(.31, .2, .93))); let m = vec3f(dot(n, east), dot(n, axis), dot(n, cross(axis, east))); let seed = v.k.z * 90.;
   let p = vec3f(cos(a) * m.x + sin(a) * m.z, m.y, cos(a) * m.z - sin(a) * m.x) + seed; let boil = vec3f(0, lens.time * .02, 0);
   if ((*me).temp == 0. && made[v.who].w > 0.) { return vec4f(world(v.who, n, p, p.y - seed, px) + v.color * (.25 + .75 * mu), 1.) * solid; }
   let flow = vec3f(rough(p * 3. + boil), rough(p * 3. + 31.), rough(p * 3. + 57.)) - .5; let detail = smoothstep(6., 40., px);
@@ -299,7 +337,7 @@ export function createRenderer(gpu: GPUDevice, canvas: HTMLCanvasElement, partic
   const ctx = canvas.getContext('webgpu')!, format = navigator.gpu.getPreferredCanvasFormat()
   ctx.configure({ device: gpu, format })
   const camera = gpu.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), lin = gpu.createSampler({ magFilter: 'linear', minFilter: 'linear' })
-  const m = { dots: shader(gpu, 'dots', dots(count)), balls: shader(gpu, 'balls', balls(count)), smooth: shader(gpu, 'smooth', smoothing(count)), shade: shader(gpu, 'shade', shading(count)), bloom: shader(gpu, 'bloom', bloom), print: shader(gpu, 'print', printing(count)) }
+  const m = { sort: shader(gpu, 'sort', sorting(count)), put: shader(gpu, 'put', splatting(count)), added: shader(gpu, 'added', adding(count)), dots: shader(gpu, 'dots', dots(count)), balls: shader(gpu, 'balls', balls(count)), smooth: shader(gpu, 'smooth', smoothing(count)), shade: shader(gpu, 'shade', shading(count)), bloom: shader(gpu, 'bloom', bloom), print: shader(gpu, 'print', printing(count)) }
   const table = paths(), light = gpu.createBuffer({ size: table.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); gpu.queue.writeBuffer(light, 0, table)
   const add: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } }
 
@@ -307,10 +345,13 @@ export function createRenderer(gpu: GPUDevice, canvas: HTMLCanvasElement, partic
   const compute = (module: GPUShaderModule, entryPoint: string, constants?: Record<string, number>) => gpu.createComputePipeline({ layout: 'auto', compute: { module, entryPoint, constants } })
   const surfacePipe = gpu.createRenderPipeline({ layout: 'auto', vertex: { module: m.balls, entryPoint: 'ball' }, fragment: { module: m.balls, entryPoint: 'nearest', targets: [{ format: 'r32float' }] }, primitive: { topology: 'triangle-strip' }, depthStencil: { format: 'depth32float', depthCompare: 'less', depthWriteEnabled: true } })
   const splatPipe = gpu.createRenderPipeline({ layout: 'auto', vertex: { module: m.balls, entryPoint: 'ball' }, fragment: { module: m.balls, entryPoint: 'splat', targets: [{ format: HDR, blend: add }, { format: HDR, blend: add }] }, primitive: { topology: 'triangle-strip' } })
-  // stars: first the outlines of the balls, for the depth (nearer = bigger number), then their surface where nothing is in front, then their light on top
-  const starPipe = (vertex: string, entryPoint: string, blend: GPUBlendState | undefined, depthCompare: GPUCompareFunction) => gpu.createRenderPipeline({ layout: starLayout, vertex: { module: m.dots, entryPoint: vertex }, fragment: { module: m.dots, entryPoint, targets: [{ format: HDR, blend, writeMask: entryPoint === 'shape' ? 0 : GPUColorWrite.ALL }] }, primitive: { topology: 'triangle-strip' }, depthStencil: { format: 'depth32float', depthCompare, depthWriteEnabled: entryPoint === 'shape' } })
-  const starGroup = gpu.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }, { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }, { binding: 2, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } }, { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } }, { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } }] }), starLayout = gpu.createPipelineLayout({ bindGroupLayouts: [starGroup] })
-  const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, starPipes = [starPipe('body_vertex', 'shape', undefined, 'greater'), starPipe('body_vertex', 'body', { color: over, alpha: over }, 'equal'), starPipe('light_vertex', 'light', add, 'greater-equal')]
+  // stars: every one is worked out once (sort). First the balls: their outlines, for the depth (nearer = bigger number), then their surface where nothing is in front. Then the small ones as points (put, added), and the light around the big ones on top
+  const depthStencil = (depthCompare: GPUCompareFunction, depthWriteEnabled = false): GPUDepthStencilState => ({ format: 'depth32float', depthCompare, depthWriteEnabled })
+  const starPipe = (entryPoint: string, blend: GPUBlendState | undefined, depth: GPUDepthStencilState) => gpu.createRenderPipeline({ layout: starLayout, vertex: { module: m.dots, entryPoint: 'corner' }, fragment: { module: m.dots, entryPoint, targets: [{ format: HDR, blend, writeMask: entryPoint === 'shape' ? 0 : GPUColorWrite.ALL }] }, primitive: { topology: 'triangle-strip' }, depthStencil: depth })
+  const V = GPUShaderStage.VERTEX, F = GPUShaderStage.FRAGMENT, starGroup = gpu.createBindGroupLayout({ entries: [{ binding: 0, visibility: V | F, buffer: { type: 'uniform' } }, { binding: 1, visibility: V, buffer: { type: 'read-only-storage' } }, { binding: 2, visibility: F, buffer: { type: 'read-only-storage' } }, { binding: 3, visibility: F, buffer: { type: 'read-only-storage' } }] }), starLayout = gpu.createPipelineLayout({ bindGroupLayouts: [starGroup] })
+  const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, ballPipes = [starPipe('shape', undefined, depthStencil('greater', true)), starPipe('body', { color: over, alpha: over }, depthStencil('equal'))], lightPipe = starPipe('light', add, depthStencil('greater-equal'))
+  const sortPipe = compute(m.sort, 'sort'), putPipe = compute(m.put, 'put'), addedPipe = gpu.createRenderPipeline({ layout: 'auto', vertex: { module: m.added, entryPoint: 'full' }, fragment: { module: m.added, entryPoint: 'added', targets: [{ format: HDR, blend: add }] }, depthStencil: depthStencil('always') })
+  const list = (size: number) => gpu.createBuffer({ size: loose ? size : 64, usage: GPUBufferUsage.STORAGE }), round = list(count * 48), lights = list(count * 48), points = list(count * 64), many = gpu.createBuffer({ size: 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST })
   // twice across and down: first wide, then narrow to clean up the streaks of the first round
   const smoothPipes = [[1, 0, .045], [0, 1, .045], [1, 0, .02], [0, 1, .02]].map(([DX, DY, WIDTH]) => compute(m.smooth, 'melt', { DX, DY, WIDTH }))
   const shadePipe = screen(m.shade, HDR), downPipe = compute(m.bloom, 'down'), upPipe = compute(m.bloom, 'up'), printPipe = screen(m.print, format)
@@ -320,14 +361,16 @@ export function createRenderer(gpu: GPUDevice, canvas: HTMLCanvasElement, partic
 
   /** Everything that depends on the size of the window. */
   function build(w: number, h: number) {
-    const all: GPUTexture[] = [], A = GPUTextureUsage.RENDER_ATTACHMENT, T = GPUTextureUsage.TEXTURE_BINDING, S = GPUTextureUsage.STORAGE_BINDING
+    const all: { destroy(): void }[] = [], A = GPUTextureUsage.RENDER_ATTACHMENT, T = GPUTextureUsage.TEXTURE_BINDING, S = GPUTextureUsage.STORAGE_BINDING
     const tex = (format: GPUTextureFormat, usage: number, k = 0) => { const t = gpu.createTexture({ size: [Math.max(1, w >> k), Math.max(1, h >> k)], format, usage }); all.push(t); return t.createView() }
-    const depth = tex('depth32float', A), near = tex('r32float', A | T | S), spare = tex('r32float', T | S), colors = tex(HDR, A | T), body = tex(HDR, A | T), scene = tex(HDR, A | T)
+    const depth = tex('depth32float', A | T), near = tex('r32float', A | T | S), spare = tex('r32float', T | S), colors = tex(HDR, A | T), body = tex(HDR, A | T), scene = tex(HDR, A | T)
     const downs = Array.from({ length: BLOOM_LEVELS }, (_, i) => tex(HDR, T | S, i + 1)), ups = downs.slice(1).map((_, i) => tex(HDR, T | S, i + 1))
+    const sum = gpu.createBuffer({ size: loose ? w * h * 12 : 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }), stars = (list: GPUBuffer) => gpu.createBindGroup({ layout: starGroup, entries: [camera, list, made, bodies].map((buffer, binding) => ({ binding, resource: { buffer } })) }); all.push(sum)
     const size = (k: number) => [Math.ceil(Math.max(1, w >> k) / 8), Math.ceil(Math.max(1, h >> k) / 8)] as const
     return {
       w, h, depth, near, colors, body, scene, free: () => all.forEach(t => t.destroy()),
-      stars: gpu.createBindGroup({ layout: starGroup, entries: [camera, particles, made, bodies, light].map((buffer, binding) => ({ binding, resource: { buffer } })) }), surface: bind(surfacePipe, { 0: camera, 1: particles }), splat: bind(splatPipe, { 0: camera, 1: particles, 2: near }),
+      round: stars(round), lights: stars(lights), sum, sort: bind(sortPipe, { 0: camera, 1: particles, 2: made, 3: bodies, 4: light, 5: round, 6: lights, 7: points, 8: many }), put: bind(putPipe, { 0: camera, 1: points, 2: many, 3: sum, 4: depth }), added: bind(addedPipe, { 0: camera, 1: sum }),
+      surface: bind(surfacePipe, { 0: camera, 1: particles }), splat: bind(splatPipe, { 0: camera, 1: particles, 2: near }),
       smooth: smoothPipes.map((pipe, i) => ({ pipe, group: bind(pipe, { 0: camera, 1: i % 2 ? spare : near, 2: i % 2 ? near : spare }), size: size(0) })),
       shade: bind(shadePipe, { 0: camera, 1: near, 2: colors, 3: body }),
       bloom: [
@@ -339,7 +382,7 @@ export function createRenderer(gpu: GPUDevice, canvas: HTMLCanvasElement, partic
   }
   let now: ReturnType<typeof build> | undefined
 
-  return function draw(enc: GPUCommandEncoder, { yaw, pitch, dist, from, to, move, pull, pan, hole, exact, balls, sky }: Lens, deep: Deep, sharp = 1) {
+  return function draw(enc: GPUCommandEncoder, { yaw, pitch, dist, from, to, move, pull, pan, hole, exact, sky }: Lens, deep: Deep, sharp = 1) {
     const k = sharp * Math.min(devicePixelRatio, 2, Math.sqrt(MAX_PIXELS / (innerWidth * innerHeight))), w = Math.max(1, Math.round(innerWidth * k)), h = Math.max(1, Math.round(innerHeight * k))
     if (!now || now.w !== w || now.h !== h) { now?.free(); canvas.width = w; canvas.height = h; now = build(w, h) }
     gpu.queue.writeBuffer(camera, 0, new Float32Array([yaw, pitch, w, h, dist, performance.now() / 1000, from, to, move, pull, hole + 1, +exact, ...pan, 0])); const g = now
@@ -351,8 +394,15 @@ export function createRenderer(gpu: GPUDevice, canvas: HTMLCanvasElement, partic
       const c = enc.beginComputePass({ timestampWrites: timer.pass(name) }); for (const s of steps) { c.setPipeline(s.pipe); c.setBindGroup(0, s.group); c.dispatchWorkgroups(...s.size) } c.end()
     }
     if (loose) {
-      const r = enc.beginRenderPass({ timestampWrites: timer.pass('stars'), colorAttachments: [{ view: g.scene, loadOp: 'clear', storeOp: 'store', clearValue: [...sky, 1] }], depthStencilAttachment: { view: g.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'discard' } })
-      r.setBindGroup(0, g.stars); if (deep.cover < 1) for (const pipe of starPipes) { r.setPipeline(pipe); r.draw(4, hole >= 0 && (balls || pipe === starPipes[2]) ? count * 2 : count) } deep.draw(r, w, h); r.end()   // deep: inside of a star nothing else can be seen; behind a black hole every star shows twice, balls that are big enough to see only when stars merge
+      const shown = deep.cover < 1, groups = Math.ceil(count / 64)   // inside of a star nothing else can be seen
+      const step = (name: string, work: (c: GPUComputePassEncoder) => void) => { const c = enc.beginComputePass({ timestampWrites: timer.pass(name) }); work(c); c.end() }
+      gpu.queue.writeBuffer(many, 0, new Uint32Array([4, 0, 0, 0, 4, 0, 0, 0, 0, 1, 1, 0]))
+      if (shown) { enc.clearBuffer(g.sum); step('sort', c => { c.setPipeline(sortPipe); c.setBindGroup(0, g.sort); c.dispatchWorkgroups(groups) }) }
+      const b = enc.beginRenderPass({ timestampWrites: timer.pass('balls'), colorAttachments: [{ view: g.scene, loadOp: 'clear', storeOp: 'store', clearValue: [...sky, 1] }], depthStencilAttachment: { view: g.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+      if (shown) { b.setBindGroup(0, g.round); for (const pipe of ballPipes) { b.setPipeline(pipe); b.drawIndirect(many, 0) } } b.end()
+      if (shown) step('points', c => { c.setPipeline(putPipe); c.setBindGroup(0, g.put); c.dispatchWorkgroupsIndirect(many, 32) })
+      const r = enc.beginRenderPass({ timestampWrites: timer.pass('lights'), colorAttachments: [{ view: g.scene, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: g.depth, depthLoadOp: 'load', depthStoreOp: 'discard' } })
+      if (shown) { r.setPipeline(addedPipe); r.setBindGroup(0, g.added); r.draw(3); r.setPipeline(lightPipe); r.setBindGroup(0, g.lights); r.drawIndirect(many, 16) } deep.draw(r, w, h); r.end()
     } else {
       render('surface', [g.near], surfacePipe, g.surface, count, g.depth)
       render('splat', [g.colors, g.body], splatPipe, g.splat, count)

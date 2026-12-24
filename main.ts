@@ -21,8 +21,10 @@ const DIALS: Record<string, [from: number, to: number, start: number, room: numb
   ? { gravity: [0, 5, Math.cbrt(.05 / 5), 3], density: [3, 160, 1, 2], thickness: [0, 40, 0, 2], stickiness: [0, 1, 0, 2], mouse: [0, 1, .5, 1] }   // where they start, the stars pass through each other and the galaxy is its plain self. gravity: of the stars, not of the halo
   : { gravity: [0, 2, .4, 1], density: [.8, 3, .5, 1], thickness: [.015, .25, .25, 2], stickiness: [0, 40, .6, 2], mouse: [0, 1, .5, 1] }
 const CELLS = 32, SPAN = 1.28, BIG = 10, MOST_BIG = 4096 // stars pull on each other by the cell, not one by one: cells per side, half the width of them all. Balls of at least BIG stars are looked up in a list, there is room for MOST_BIG
-const CELL0 = BUCKETS, SOURCES = CELL0 + CELLS ** 3 * 4, BIGS = SOURCES + 1, BIG0 = BIGS + 1, FALL0 = BIG0 + MOST_BIG, FULL0 = FALL0 + N * 20 // what else is kept in `head`: mass and place of every cell, how many things pull, how many big balls there are and which, what falls into each star, how many stars are in each bucket
+const CELL0 = BUCKETS, SOURCES = CELL0 + CELLS ** 3 * 4, BIGS = SOURCES + 1, BIG0 = BIGS + 1, FALL0 = BIG0 + MOST_BIG, FULL0 = FALL0 + N * 20, NEAR0 = FULL0 + BUCKETS, NEARBY = 4096, WIDTH = .16 // what else is kept in `head`: mass and place of every cell, how many things pull, how many big balls there are and which, what falls into each star, how many stars are in each bucket, and the big balls by place: cells of this WIDTH, wider than they reach, NEARBY buckets for them and then the next one in the same bucket
 const HEAVY = Math.ceil(BIG * 10 * Math.max(1, N / 45000)), ROOM = 4096, TREE = N + ROOM, LEVELS = [32, 16, 8, 4], AT = LEVELS.map((_, k) => TREE + LEVELS.slice(0, k).reduce((sum, w) => sum + w ** 3, 0)), FIELD = AT[3] + 64, NODES = CELLS + 1   // and in `spot`, after the stars: balls so heavy that they pull on their own, and black holes; then the cells, and the same mass in cells 2, 4 and 8 times as wide; then the pull at every corner of the cells
+const SLICES = 8, PART = Math.ceil(N / SLICES) // what changes slowly is done for one eighth of the stars in each step, for eight steps at once. dials.slice says which eighth (1 to 8), 0 = all of them
+const TURNS = LOOSE ? Math.ceil(N / 2e5) : 1, SHARE = Math.ceil(N / TURNS) // with very many stars the search for neighbours takes turns: every TURNS-th star in a step, and what it finds counts until its next turn. dials.turn.x: whose it is
 const HOLDS = .25 // pressure that a ball can hold before it collapses under its own weight. See squeeze: strong gravity makes black holes out of smaller balls
 const ROCHE = 2.44 * size(N) // a hole of mass 1 tears balls apart that come closer than this: there it pulls harder on their near side than they hold together (Roche limit). Grows as mass^(1/3)
 const LIFE = 8 // stars age this many times slower than they should next to the turning of the galaxy (once around the sun's place takes 230 million years), or the big ones would be gone before you could look at them
@@ -30,7 +32,7 @@ const AU = .006 // distance from the sun to the earth, for how warm a world gets
 const RUB = 5, WARM = 60 // stars torn loose around a hole: how much they slow each other down, how hot that makes them
 const REACH_OUT = .09, HOLD = 2.5, SETTLE = 6 // stickiness, at the right end of the slider: how far beyond its surface a star reaches for others, how hard it pulls them in, how quickly it takes over their speed
 /** The black hole button: pull of the hole (G times its mass, with the gravity slider where it starts; the galaxy keeps its own stars and halo), how fast it spins (1 = as fast as it can), and within how many times its radius stars are torn loose and rub like gas; how warm that gas is (speed of sound / orbital speed), how hot rubbing makes it; how much of their own odd motion the stars keep at the start. */
-const PIT = { pull: .4, spin: .7, tear: 10, warm: .07, glow: 320, odd: .25 }
+const PIT = { pull: .4, spin: .7, tear: 10, warm: .07, glow: 320 * Math.min(1, (2e5 / N) ** .5), odd: .25 }
 /** Star clusters that come too close to it: one of how many stars is in it, how many take turns, radius, its own pull, how long the gas leaves it alone, time between two. Its own pull holds it together until the hole pulls harder on the near side than on the far side. */
 const PREY = { one: 40, turns: 16, wide: .026, pull: .00036, free: 3, every: 9 }
 const SOFT = .002 // rounds gravity off at short distance, so that near misses do not fling particles away
@@ -43,7 +45,7 @@ struct P { pos: vec3f, rho: f32, vel: vec3f, heat: f32, acc: vec3f, du: f32 }
 @group(0) @binding(4) var<storage, read_write> near: array<u32>;         // who touches whom: MOST places per particle
 @group(0) @binding(5) var<storage, read_write> count: array<u32>;        // how many of them are filled
 const M = 1. / ${N}; const SUN = ${1 / SUNS}; const H = ${LOOSE ? .03 * Math.cbrt(45000 / N) : .12 * FINER}; const PI = 3.14159; // particle mass, fluid radius
-struct Dials { dt: f32, gravity: f32, rest: f32, visc: f32, stick: f32, hand: f32, wet: f32, age: f32, hot: f32, gone: f32, thin: f32, swell: f32, ball: vec3f, grown: vec3f, pit: vec4f, prey: vec4f, chase: vec4f }
+struct Dials { dt: f32, gravity: f32, rest: f32, visc: f32, stick: f32, hand: f32, wet: f32, age: f32, hot: f32, gone: f32, thin: f32, swell: f32, ball: vec3f, slice: f32, grown: vec3f, close: f32, pit: vec4f, prey: vec4f, chase: vec4f, turn: vec4f }
 @group(0) @binding(6) var<uniform> dials: Dials; // timestep, set by the speed slider, and the other sliders (hand: mouse force). wet: 1 while the stars act like water. age: time since the big bang while that plays, otherwise 0
 // The rest is only for the big bang. hot: how bright the fog glows; gone: share of the galaxy's halo that is not there yet; thin: pull of evenly spread matter, which the growth of space makes up for;
 // swell: 1 = ripples still grow by themselves, 2 = for the last time; ball: its size before and after this step, and its speed; grown: the same for the ripples
@@ -51,7 +53,7 @@ struct Dials { dt: f32, gravity: f32, rest: f32, visc: f32, stick: f32, hand: f3
 @group(0) @binding(8) var<storage, read_write> flow: array<vec4f>;       // what the water does to a star. w: the radius it is drawn with
 @group(0) @binding(9) var<storage, read_write> body: array<Body>;
 ${STAR}/** old, at: where the mouse was one picture ago and is now, 0 = middle of the window, 1 = top edge. The rest: where the camera is, as in render.ts. */
-struct Mouse { cam: Cam, old: vec2f, at: vec2f, dist: f32, start: f32, goal: f32, part: f32, pull: f32, dt: f32, lit: f32, pan: vec3f }   // lit: 0 = every world gets new light in this step, else only one in eight, those with number lit - 1
+struct Mouse { cam: Cam, old: vec2f, at: vec2f, dist: f32, start: f32, goal: f32, part: f32, pull: f32, dt: f32, lit: f32, slice: f32, pan: vec3f }   // slice: see PART; lit: 0 = every world gets new light in this step, else only one in eight, those in groups of 64 with number lit - 1
 @group(0) @binding(7) var<uniform> mouse: Mouse;
 ${TURN}
 const STIFF = ${LOOSE ? '1.5' : '8.'}; const SOFT = ${SOFT}; // pressure, softening
@@ -65,21 +67,21 @@ fn cellOf(x: vec3f) -> vec3i { return vec3i(floor(x / H)); }
 fn bucketOf(c: vec3i) -> u32 { let u = vec3u(c); return ((u.x * 73856093u) ^ (u.y * 19349663u) ^ (u.z * 83492791u)) & ${BUCKETS - 1}u; }
 @compute @workgroup_size(64) fn clear(@builtin(global_invocation_id) id: vec3u) { if (id.x < ${BUCKETS}) { atomicStore(&head[id.x], -1); ${LOOSE ? `atomicStore(&head[${FULL0}u + id.x], 0);` : ''} } }
 @compute @workgroup_size(64) fn insert(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= ${N}) { return; } ${LOOSE ? `var i = id.x; if (dials.pit.x > 0.) { i = (i * 7919u % ${N}u + u32(dials.pit.x * 4096.) * 613u % ${N}u) % ${N}u; }   // shuffled, a new way each step: near the hole only a few of each bucket are looked at, and the last ones in come first` : 'let i = id.x;'}
-  let x = p[i].pos; spot[i] = vec4f(x, 0); ${LOOSE ? 'if (body[i].mass == 0.) { return; }' : ''} let b = bucketOf(cellOf(x)); next[i] = atomicExchange(&head[b], i32(i)); ${LOOSE ? `atomicAdd(&head[${FULL0}u + b], 1);` : ''}
+  if (id.x >= ${N}) { return; } ${LOOSE ? `var i = id.x; if (dials.pit.x > 0.) { let blocks = ${Math.floor(N / 32)}u; if (i < blocks * 32u) { i = (i / 32u * 7919u % blocks + u32(dials.pit.x * 4096.) * 613u % blocks) % blocks * 32u + i % 32u; } }   // shuffled in blocks (what lies together in memory is read faster), a new way each step: near the hole only a few of each bucket are looked at, and the last ones in come first` : 'let i = id.x;'}
+  let x = p[i].pos; spot[i] = vec4f(x, 0); ${LOOSE ? 'if (body[i].mass == 0. || (dials.pit.x > 0. && dials.stick < .001 && dials.wet == 0. && dials.close < 2. && i > 0u && distance(x, p[0].pos) > ' + (PIT.tear + 1.5) + ' * edge(body[0].suns))) { return; }' : ''} let b = bucketOf(cellOf(x)); next[i] = atomicExchange(&head[b], i32(i)); ${LOOSE ? `atomicAdd(&head[${FULL0}u + b], 1);` : ''}
 }
 @compute @workgroup_size(64) fn density(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= ${N}) { return; } let x = spot[id.x].xyz; let home = cellOf(x); var rho = 0.; var n = 0u; var seen = 0;
-  let way = 1 + 3 * i32(id.x % 9u); let side = select(way, 27 - way, id.x % 2u == 0u);   // its own cell first, then the others, each star in another order: where there are more than fit, the same side would always win and the crowd would push itself away
+  let i = id.x * ${TURNS}u + u32(dials.turn.x); if (i >= ${N}) { return; } let x = spot[i].xyz; let home = cellOf(x); var rho = 0.; var n = 0u; var seen = 0;
+  let way = 1 + 3 * i32(i % 9u); let side = select(way, 27 - way, i % 2u == 0u);   // its own cell first, then the others, each star in another order: where there are more than fit, the same side would always win and the crowd would push itself away
   for (var at = 0; at < 27; at++) {
     let k = (13 + at * side) % 27; let c = home + vec3i(k % 3, k / 3 % 3, k / 9) - 1;
     var left = min(${CROWD}, ${SEEN} - seen); for (var j = atomicLoad(&head[bucketOf(c)]); j >= 0 && left > 0; j = next[j]) {
       left--; seen++; let y = spot[j].xyz; let d = y - x; let h = H*H - dot(d, d); if (h <= 0. || any(cellOf(y) != c)) { continue; } // too far, or another cell that shares the bucket
-      rho += h * h * h; if (n < ${MOST} && j != i32(id.x)) { near[id.x * ${MOST} + n] = u32(j); n++; }
+      rho += h * h * h; if (n < ${MOST} && j != i32(i)) { near[id.x * ${MOST} + n] = u32(j); n++; }
     }
   }
   let one = H*H; rho = max(rho, one * one * one); // at least itself
-  count[id.x] = n; ${LOOSE ? 'spot[id.x].w' : 'p[id.x].rho'} = rho * M * 315. / (64. * PI * pow(H, 9.));
+  rho *= M * 315. / (64. * PI * pow(H, 9.)); count[i] = n; ${LOOSE ? `count[${N}u + i] = bitcast<u32>(rho)` : 'p[i].rho = rho'};
 }
 @compute @workgroup_size(64) fn force(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= ${N}) { return; } let a = p[id.x]; let pa = pressure(a.rho) / (a.rho*a.rho); var acc = vec3f(0); var du = 0.;
@@ -94,15 +96,16 @@ fn bucketOf(c: vec3i) -> u32 { let u = vec3u(c); return ((u.x * 73856093u) ^ (u.
   let out = length(a.pos); acc -= a.pos * (.5 + 12. * max(out - ${WALL}, 0.) / (out + 1e-6)) + a.vel * .1;   // a hint of a pull home, so that nothing gets lost
   p[id.x].acc = acc; p[id.x].du = du;
 }
-/** The same for stars: density is in spot, the result goes to flow. Thickness here is how quickly a star takes over the speed of the stars around it. */
+/** The same for stars: density is in count, after the numbers of neighbours, the result goes to flow. Thickness here is how quickly a star takes over the speed of the stars around it. */
+${LOOSE ? `fn pushes(j: u32) -> f32 { let rho = max(bitcast<f32>(count[${N}u + j]), 1e-6); return pressure(rho) / (rho * rho); }` : 'fn pushes(j: u32) -> f32 { return 0.; }'}
 @compute @workgroup_size(64) fn water(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= ${N}) { return; } if (body[id.x].mass == 0.) { flow[id.x] = vec4f(vec3f(0.), flow[id.x].w); return; }
-  let x = spot[id.x]; let v = p[id.x].vel; let pa = pressure(x.w) / (x.w * x.w); var acc = vec3f(0.); var drag = vec3f(0.); var sum = 1.;
-  for (var k = 0u; k < count[id.x]; k++) {
-    let j = near[id.x * ${MOST} + k]; let y = spot[j]; let d = y.xyz - x.xyz; let r = length(d) + 1e-6; let s = max(H - r, 0.); let c = s / H; drag += c * (p[j].vel - v); sum += c;
-    acc -= d / r * M * s * s * 45. / (PI * pow(H, 6.)) * (pa + pressure(y.w) / (y.w * y.w));
+  let i = id.x * ${TURNS}u + u32(dials.turn.x); if (i >= ${N}) { return; } if (body[i].mass == 0.) { flow[i] = vec4f(vec3f(0.), flow[i].w); return; }
+  let x = spot[i].xyz; let v = p[i].vel; let pa = pushes(i); var acc = vec3f(0.); var drag = vec3f(0.); var sum = 1.;
+  for (var k = 0u; k < count[i]; k++) {
+    let j = near[id.x * ${MOST} + k]; let d = spot[j].xyz - x; let r = length(d) + 1e-6; let s = max(H - r, 0.); let c = s / H; drag += c * (p[j].vel - v); sum += c;
+    acc -= d / r * M * s * s * 45. / (PI * pow(H, 6.)) * (pa + pushes(j));
   }
-  acc *= min(1., 15. / (length(acc) + 1e-6)); flow[id.x] = vec4f(acc + drag / sum * dials.visc, flow[id.x].w);
+  acc *= min(1., 15. / (length(acc) + 1e-6)); flow[i] = vec4f(acc + drag / sum * dials.visc, flow[i].w);
 }
 /** Pull of bar and arms on a dot at x, t = time since the start (they fade in, so that the disc is not shaken). w = how much it is inside an arm right now. */
 fn arms(x: vec3f, t: f32) -> vec4f {
@@ -150,15 +153,15 @@ fn passing(x: vec3f) -> vec4f {
 fn edge(suns: f32) -> f32 { return 2. * dials.gravity * SUN * suns / ${LIGHT ** 2}.; }
 /** The mouse stirs the stars: it shoves them aside and along with it, then they drift back. Only shifts where a star is drawn (acc, otherwise unused by loose dots). Its orbit goes on undisturbed, so it always finds its way back. */
 @compute @workgroup_size(64) fn stir(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= ${N}) { return; } let b = body[id.x]; let soon = 1. - exp(-7. * mouse.dt); flow[id.x].w += (select(select(0., radius(id.x, b), b.mass > 0.), -2.598 * edge(b.suns), b.mass > 0. && b.host == -1.) - flow[id.x].w) * soon;
-  if (dials.pit.x > 0. && id.x == 0u) { p[id.x].acc = vec3f(0.); return; }   // too heavy for the mouse
-  if (b.mass == 0.) { let host = u32(b.host); p[id.x].acc += (p[host].pos + p[host].acc - p[id.x].pos - p[id.x].acc) * soon; return; }   // sinks into the star that swallowed it
-  var shift = p[id.x].acc * exp(-${RETURN} * mouse.dt); let it = passing(p[id.x].pos + shift); let way = mouse.at - mouse.old;
+  let part = mouse.slice > 0.; if (part && id.x >= ${PART}) { return; } let i = id.x + select(0u, (u32(mouse.slice) - 1u) * ${PART}, part); if (i >= ${N}) { return; } let dt = mouse.dt * select(1., ${SLICES}., part); let b = body[i]; let soon = 1. - exp(-7. * dt); flow[i].w += (select(select(0., radius(i, b), b.mass > 0.), -2.598 * edge(b.suns), b.mass > 0. && b.host == -1.) - flow[i].w) * soon;
+  if (dials.pit.x > 0. && i == 0u) { p[i].acc = vec3f(0.); return; }   // too heavy for the mouse
+  if (b.mass == 0.) { let host = u32(b.host); p[i].acc += (p[host].pos + p[host].acc - p[i].pos - p[i].acc) * soon; return; }   // sinks into the star that swallowed it
+  var shift = p[i].acc * exp(-${RETURN} * dt); let it = passing(p[i].pos + shift); let way = mouse.at - mouse.old;
   if (it.z > 0.) {
     let shove = (it.xy * length(way) + way) * dials.hand * it.z * (2. - it.z);
     shift += turnBack(mouse.cam, vec3f(shove * it.w / ${FOCAL}, 0.)); shift *= min(1., ${REACH * 1.3 / FOCAL} * it.w / (length(shift) + 1e-9));                 // never too far away
   }
-  p[id.x].acc = shift;
+  p[i].acc = shift;
 }
 ${LOOSE ? `/** How the worlds that do not shine are lit: by the star that is brightest there, and in whose shadow they are. Four places per star in flow, after the first N: where the light is seen from here and how big it is; its colour, how bright; where the thing is that casts a shadow and how big; the way most of the other light comes, how warm it gets here in kelvin. */
 var<private> best: f32; var<private> lamp: u32; var<private> others: vec3f; var<private> dark: f32; var<private> between: vec4f;
@@ -171,8 +174,8 @@ fn covers(i: u32, j: u32, way: vec3f, far: f32) {
   let miss = length(d - way * t) - wide - flow[i].w; if (miss < 0. && wide / t > dark) { dark = wide / t; between = vec4f(d, wide); }
 }
 @compute @workgroup_size(64) fn shine(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= ${N}) { return; } let i = id.x; if (mouse.lit > 0. && i % 8u != u32(mouse.lit) - 1u) { return; } if (body[i].mass == 0. || body[i].temp > 0. || body[i].host == -1.) { return; } let x = spot[i].xyz;
-  let look = mix(p[u32(mouse.start)].pos, p[u32(mouse.goal)].pos, mouse.part) * mouse.pull + mouse.pan; let o = turn(mouse.cam, x - look) + vec3f(0., 0., mouse.dist); if (o.z < .002 || flow[i].w / o.z < .0012) { return; }   // too small to see
+  if (id.x >= ${N}) { return; } let i = id.x; if (mouse.lit > 0. && i / 64u % 8u != u32(mouse.lit) - 1u) { return; } if (body[i].mass == 0. || body[i].temp > 0. || body[i].host == -1.) { return; } let x = spot[i].xyz;
+  let look = mix(p[u32(mouse.start)].pos, p[u32(mouse.goal)].pos, mouse.part) * mouse.pull + mouse.pan; let o = turn(mouse.cam, x - look) + vec3f(0., 0., mouse.dist); if (o.z < .002 || flow[i].w / o.z < .0012 || abs(o.x) > 1.6 * o.z + .02 || abs(o.y) > .7 * o.z + .02) { return; }   // too small to see, or beside the picture
   let home = cellOf(x); let bigs = min(atomicLoad(&head[${BIGS}]), ${MOST_BIG}); best = 0.; lamp = i; others = vec3f(0.); dark = 0.; between = vec4f(0.);
   for (var k = 0; k < bigs; k++) { shines(i, u32(atomicLoad(&head[${BIG0} + k]))); }
   for (var k = 0; k < 27; k++) { let c = home + vec3i(k % 3, k / 3 % 3, k / 9) - 1; var left = ${CROWD}; for (var j = atomicLoad(&head[bucketOf(c)]); j >= 0 && left > 0; j = next[j]) { left--; if (body[j].mass < ${BIG}. && all(cellOf(spot[j].xyz) == c)) { shines(i, u32(j)); } } }
@@ -190,11 +193,13 @@ fn covers(i: u32, j: u32, way: vec3f, far: f32) {
   var goal = (way + it.xy * length(way) * .4) * it.w / ${FOCAL} * ${2 * PUSH / (STEPS * .004)} * dials.hand; goal *= min(1., 4. / (length(goal) + 1e-6));
   p[id.x].vel += turnBack(mouse.cam, vec3f(goal - turn(mouse.cam, p[id.x].vel).xy, 0.)) * .7 * min(1.5 * it.z, 1.) * min(2. * dials.hand, 1.);
 }
-${LOOSE ? `@compute @workgroup_size(64) fn wipe(@builtin(global_invocation_id) id: vec3u) { if (id.x < ${CELLS ** 3 * 4 + 2}) { atomicStore(&head[${CELL0}u + id.x], 0); } }
+${LOOSE ? `@compute @workgroup_size(64) fn wipe(@builtin(global_invocation_id) id: vec3u) { if (id.x < ${CELLS ** 3 * 4 + 2}) { atomicStore(&head[${CELL0}u + id.x], 0); } if (id.x < ${NEARBY}) { atomicStore(&head[${NEAR0}u + id.x], 0); } }
+fn wideCell(x: vec3f) -> vec3i { return vec3i(floor(x / ${WIDTH})); }
+fn wideBucket(c: vec3i) -> u32 { let u = vec3u(c); return ${NEAR0}u + (((u.x * 73856093u) ^ (u.y * 19349663u) ^ (u.z * 83492791u)) & ${NEARBY - 1}u); }
 /** Adds every star to its cell. Heavy ones pull on their own, a black hole with its mass below 0 to tell it apart, and its number instead of its place. */
 @compute @workgroup_size(64) fn gather(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= ${N}) { return; } let mass = body[id.x].mass; if (mass == 0.) { return; } let x = spot[id.x].xyz; let suns = body[id.x].suns; let hole = body[id.x].host == -1.;
-  if (mass >= ${BIG}. || hole) { let k = atomicAdd(&head[${BIGS}], 1); if (k < ${MOST_BIG}) { atomicStore(&head[${BIG0} + k], i32(id.x)); } }
+  if (id.x >= ${N}) { return; } let mass = body[id.x].mass; if (mass == 0.) { return; } let x = p[id.x].pos; let suns = body[id.x].suns; let hole = body[id.x].host == -1.;
+  if (mass >= ${BIG}. || hole) { let k = atomicAdd(&head[${BIGS}], 1); if (k < ${MOST_BIG}) { atomicStore(&head[${BIG0} + k], i32(id.x)); atomicStore(&head[${NEAR0 + NEARBY}u + u32(k)], atomicExchange(&head[wideBucket(wideCell(x))], k + 1)); } }   // k + 1: 0 is the end
   if (mass >= ${HEAVY}. || hole) { let k = atomicAdd(&head[${SOURCES}], 1); if (k < ${ROOM}) { spot[${N} + k] = select(vec4f(x, suns), vec4f(f32(id.x), 0., 0., -suns), hole); } return; }
   let c = vec3u(clamp((x / ${SPAN} * .5 + .5) * ${CELLS}., vec3f(0.), vec3f(${CELLS - 1}.))); let at = ${CELL0}u + 4u * (c.x + ${CELLS}u * (c.y + ${CELLS}u * c.z)); let m = vec3i(round(x * suns * 1000.));
   atomicAdd(&head[at], i32(round(suns * 1000.))); atomicAdd(&head[at + 1u], m.x); atomicAdd(&head[at + 2u], m.y); atomicAdd(&head[at + 3u], m.z);
@@ -272,11 +277,16 @@ fn flows(i: u32, j: u32, all: f32) {   // all: how many stars this one stands fo
     clock *= sqrt(max(1. - rs / r, .01)); torn = torn || (!black && r < ${ROCHE} * pow(-o.w * SUN, 1. / 3.));                                // time runs slower there
   }
   sum = 1.; mine = body[i].suns; heaviest = select(mine, mine + 1e6, black); goal = i;
-  if (dials.stick >= .001) {
-    let bigs = min(atomicLoad(&head[${BIGS}]), ${MOST_BIG}); for (var k = 0; k < bigs; k++) { meet(i, u32(atomicLoad(&head[${BIG0} + k])), ${REACH_OUT} * dials.stick); }
+  let sticky = dials.stick >= .001; let often = select(1., ${TURNS}., sticky);
+  if (sticky) { if (i / 64u % ${TURNS}u == u32(dials.turn.x)) {
+    let around = wideCell(x); for (var k = 0; k < 27; k++) {
+      let c = around + vec3i(k % 3, k / 3 % 3, k / 9) - 1; var left = ${MOST_BIG}; for (var b = atomicLoad(&head[wideBucket(c)]); b > 0 && left > 0; b = atomicLoad(&head[${NEAR0 + NEARBY}u + u32(b) - 1u])) {
+        left--; let j = u32(atomicLoad(&head[${BIG0} + b - 1])); if (all(wideCell(spot[j].xyz) == c)) { meet(i, j, ${REACH_OUT} * dials.stick); }
+      }
+    }
     let home = cellOf(x); let reach = select(H * .6 * dials.stick, H, torn);
-    if (!black) { var met = 0; for (var k = 0; k < 27 && met < 160; k++) { let c = home + vec3i(k % 3, k / 3 % 3, k / 9) - 1; for (var j = atomicLoad(&head[bucketOf(c)]); j >= 0 && met < 160; j = next[j]) { if (body[j].mass < ${BIG}. && all(cellOf(spot[j].xyz) == c)) { met++; meet(i, u32(j), reach); } } } }   // in a crowd some of them will do
-    if (body[i].host < -1.) { body[i].goal = -1.; } else if (goal != i) { body[i].goal = f32(goal + 1u); } else if (torn) { body[i].goal = -1.; }
+    if (!black) { var met = 0; var looks = 0; let far = reach + size(max(me, 1.)) + size(${BIG}.); for (var k = 0; k < 27 && met < 160; k++) { let c = home + vec3i(k % 3, k / 3 % 3, k / 9) - 1; for (var j = atomicLoad(&head[bucketOf(c)]); j >= 0 && met < 160 && looks < 600; j = next[j]) { looks++; let d = spot[j].xyz - x; if (dot(d, d) > far * far || any(cellOf(spot[j].xyz) != c)) { continue; } if (body[j].mass < ${BIG}.) { met++; meet(i, u32(j), reach); } } } }   // in a crowd some of them will do
+    } if (body[i].host < -1.) { body[i].goal = -1.; } else if (goal != i) { body[i].goal = f32(goal + 1u); } else if (torn) { body[i].goal = -1.; }
   }
   if (pit) {
     let caught = i % ${PREY.one}u == u32(dials.pit.z) + 1u && dials.prey.w > 0.;
@@ -284,18 +294,18 @@ fn flows(i: u32, j: u32, all: f32) {   // all: how many stars this one stands fo
     else if (torn && dials.stick < .001 && dials.chase.w > 0. && !flying(i)) {   // a few of every cell around it, so that no side counts for more
       let home = cellOf(x); packed = max(f32(count[i]) / 256., 1.);
       for (var k = 0; k < 27; k++) {
-        let b = bucketOf(home + vec3i(k % 3, k / 3 % 3, k / 9) - 1); let full = atomicLoad(&head[${FULL0}u + b]); let some = min(full, 4); var j = atomicLoad(&head[b]);
+        let b = bucketOf(home + vec3i(k % 3, k / 3 % 3, k / 9) - 1); let full = atomicLoad(&head[${FULL0}u + b]); let some = min(full, ${N > 3e5 ? 2 : 4}); var j = atomicLoad(&head[b]);
         for (var met = 0; met < some && j >= 0; met++) { flows(i, u32(j), f32(full) / f32(some)); j = next[j]; }
       }
       count[i] = u32(sum * 256.);
-      law += press * ${PIT.warm ** 2} / H * dials.gravity * SUN * body[0].suns / r * (1. + .5 * min(p[i].heat, 4.)) * dials.chase.w; p[i].heat += ${PIT.glow}. * rub * dt * dials.chase.w;
+      law += press * ${PIT.warm ** 2} / H * dials.gravity * SUN * body[0].suns / r * (1. + .5 * min(p[i].heat, 4.)) * dials.chase.w; p[i].heat += ${PIT.glow} * rub * dt * dials.chase.w;
     }
     if (caught) { p[i].heat = max(p[i].heat, 3.2 * exp(-.25 * dials.prey.w)); }   // the latest cluster glows for a while, or its stream would be lost among the others
     if (dials.pit.w > 0. && caught && body[i].goal == 0.) { let d = dials.prey.xyz - x; law += d * dials.pit.w / pow(dot(d, d) + ${(PREY.wide * .5) ** 2}, 1.5); }   // its own cluster holds it
   }
-  spot[i].w = clock; dt *= clock; if (torn && !(pit && dials.stick < .001)) { p[i].heat += ${WARM} * rub / sum * dt; }
+  spot[i].w = clock; dt *= clock; if (torn && !(pit && dials.stick < .001)) { p[i].heat += ${WARM} * rub / sum * dt * often; }
   twist *= SUN * dials.gravity; twist *= min(1., length(g) * SUN * dials.gravity / (length(twist) + 1e-9));
-  p[i].vel += (g * SUN * dials.gravity + twist + law + galaxy(i, x, dt) + grab / sqrt(sum) * ${HOLD} * dials.stick) * dt + select(drag / sum, drag, pit && torn && dials.stick < .001) * (1. - exp(-select(${SETTLE} * dials.stick, ${RUB}., torn) * dt * select(1., dials.chase.w, pit && torn && dials.stick < .001)));
+  p[i].vel += (g * SUN * dials.gravity + twist + law + galaxy(i, x, dt) + grab / sqrt(sum) * ${HOLD} * dials.stick * often) * dt + select(drag / sum, drag, pit && torn && dials.stick < .001) * (1. - exp(-select(${SETTLE} * dials.stick, ${RUB}., torn) * dt * often * select(1., dials.chase.w, pit && torn && dials.stick < .001)));
   p[i].vel *= min(1., most / (length(p[i].vel) + 1e-6));   // nothing is faster than light
   if (me > 1.) { let b = body[i]; let top = fastest(b); let s = length(b.spin); if (s > top) { body[i].spin = b.spin * top / s; } }   // what is too much gets flung off
 }
@@ -318,10 +328,15 @@ fn newborn(i: u32, done: f32) { let a = recipe(i); let b = body[i]; body[i] = Bo
 @compute @workgroup_size(64) fn wind(@builtin(global_invocation_id) id: vec3u) { if (id.x < ${N}) { newborn(id.x, own(id.x + 90001u)); } }
 /** Right after the big bang: nothing but hydrogen and helium, as much as is measured in the oldest gas. Every dot weighs the same, most of that is dark matter. */
 @compute @workgroup_size(64) fn fog(@builtin(global_invocation_id) id: vec3u) { if (id.x < ${N}) { newborn(id.x, 0.); body[id.x].light = vec4f(.755, .245, 0., 0.); body[id.x].suns = M / SUN; body[id.x].heavy = vec4f(0.); body[id.x].stage = 9.; } }
+/** gravity and integrate in one go, for a galaxy in which nothing sticks, falls or tears: then only the cells, the halo and the arms pull. */
+@compute @workgroup_size(64) fn drift(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= ${N}) { return; } let i = id.x; let dt = dials.dt; let x = p[i].pos; var v = p[i].vel + (cells(x) * SUN * dials.gravity + galaxy(i, x, dt)) * dt; v *= min(1., ${LIGHT * .98} / (length(v) + 1e-6));
+  p[i].vel = v; p[i].pos = x + v * dt; p[i].rho += dt; if (dials.close > 0.) { spot[i].w = 1.; body[i].angle = (body[i].angle + length(body[i].spin) / (.4 * size(1.) * size(1.)) * dt) % 6.2831853; }   // they only turn where someone can see it
+}
 /** Every star that is heavy enough presses light elements together into heavier ones, and shines from it. The masses it takes, how long it lasts and how hot that makes it are those of real stars. */
 @compute @workgroup_size(64) fn burn(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= ${N}) { return; } let i = id.x; var b = body[i]; if (b.mass == 0. || b.host == -1.) { return; }
-  let w = weight(b); let dt = dials.dt * spot[i].w * select(1., sqrt(max(1. - edge(body[0].suns) / max(distance(spot[i].xyz, spot[0].xyz), 1e-6), .01)), dials.pit.x > 0.);   // close to the hole they age more slowly
+  let part = dials.slice > 0.; if (part && id.x >= ${PART}) { return; } let i = id.x + select(0u, (u32(dials.slice) - 1u) * ${PART}, part); if (i >= ${N}) { return; } var b = body[i]; if (b.mass == 0. || b.host == -1.) { return; }
+  let w = weight(b); let dt = dials.dt * select(1., ${SLICES}., part) * select(spot[i].w, 1., part && dials.pit.x == 0.) * select(1., sqrt(max(1. - edge(body[0].suns) / max(distance(spot[i].xyz, spot[0].xyz), 1e-6), .01)), dials.pit.x > 0.);   // close to the hole they age more slowly
   let life = max(${LIFE} * 182. * pow(max(w, .01), -2.5), ${LIFE} * .055); let was = b.stage; var boom = false;   // the sun: 10 billion years, the heaviest: 3 million
   switch i32(b.stage) {
     case 0: { if (w >= .08 && b.light.x > .2) { b.stage = 1.; b.done = select(0., b.done, b.mass == 1.); } else if (w >= .5 && b.light.y > .2) { b.stage = 2.; } else if (w >= 8. && b.light.z > .02) { b.stage = 3.; } }              // below that it never gets hot enough: a planet or a brown dwarf
@@ -376,7 +391,7 @@ fn bell(u: vec3f) -> vec3f { let a = sqrt(-2. * log(max(u.x, 1e-6))); return vec
 }
 /** Stars that touch become one. A star falls in only if the other one is not about to fall somewhere itself: it leaves its mass, speed, place, orbit and spin, seen from the other one, for grow. Hitting off-centre makes the other one turn, so no turning is ever lost. With no stickiness everything comes apart again. */
 @compute @workgroup_size(64) fn fall(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= ${N}) { return; } let i = id.x; let b = body[i];
+  let eighth = dials.slice > 0. && dials.pit.x == 0.; if (eighth && id.x >= ${PART}) { return; } let i = id.x + select(0u, (u32(dials.slice) - 1u) * ${PART}, eighth); if (i >= ${N}) { return; } let b = body[i];
   if (dials.stick < .001 && dials.pit.x > 0. && (i == 0u || (b.mass == 0. && b.host == 0.))) { return; }   // the hole stays, and nothing comes out of it
   if (dials.stick < .001 && (dials.pit.x == 0. || b.goal != 1.)) { if (b.mass != 1. || b.host < 0.) { p[i].du = b.orbit; newborn(i, own(i + 90001u)); } return; }
   if (b.mass == 0.) {
@@ -418,9 +433,11 @@ ${LOOSE ? `  p[id.x].rho += dt; // loose dots have no density, the place holds t
 const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null)
 if (!adapter) throw sorry('No WebGPU')
 // Asks for nothing beyond what every WebGPU device has: 8 buffers per pass, the biggest one 128 MB. Timings are for whoever works on this, see README.md
+/** Starts again with the next smaller number of stars, if there is one and nobody asked for a number. */
+function fewerStars() { const fewer = LOOSE && !ASKED && STEPS_DOWN.find(n => n < N); if (fewer) { sessionStorage.setItem('stars', String(fewer)); location.reload() } return !!fewer }
 const DEV = import.meta.env.DEV, gpu = await adapter.requestDevice({ requiredFeatures: DEV && adapter.features.has('timestamp-query') ? ['timestamp-query'] : [] }).catch(e => { throw sorry(String(e)) })
 gpu.lost.then(e => sorry(e.message, 'The graphics card stopped drawing. Reload the page to start again.'))
-gpu.onuncapturederror = e => { console.error(e.error.message); if (tick < 100) sorry('Does not run here') }   // a shader that this browser does not take shows in the first pictures
+gpu.onuncapturederror = e => { console.error(e.error.message); if (e.error instanceof GPUOutOfMemoryError && fewerStars()) return; if (tick < 100) sorry('Does not run here') }   // a shader that this browser does not take shows in the first pictures
 const module = shader(gpu, 'sim', code)
 
 // two balls of fluid on an off-centre collision course; an even grid, so that they start calm: the points nearest to the middle
@@ -439,8 +456,8 @@ if (!LOOSE) for (let i = 0; i < N; i++) {
 const particles = gpu.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
 gpu.queue.writeBuffer(particles, 0, data)
 const fresh = (size: number) => gpu.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
-const buffers = [particles, fresh((LOOSE ? FULL0 + BUCKETS : BUCKETS) * 4), fresh(N * 4), fresh((LOOSE ? FIELD + NODES ** 3 : N) * 16), fresh(N * MOST * 4), fresh(N * 4)]
-const clock = gpu.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+const buffers = [particles, fresh((LOOSE ? NEAR0 + NEARBY + MOST_BIG : BUCKETS) * 4), fresh(N * 4), fresh((LOOSE ? FIELD + NODES ** 3 : N) * 16), fresh(SHARE * MOST * 4), fresh(N * (LOOSE ? 8 : 4))]
+const clock = gpu.createBuffer({ size: 144, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
 const mouse = gpu.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }), flow = fresh(N * (LOOSE ? 80 : 16))
 // how merged stars are: see struct Body
 const WIDE = 20, bodies = gpu.createBuffer({ size: N * WIDE * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }), blank = new Float32Array(N * WIDE); for (let i = 0; i < N; i++) { blank[i * WIDE] = 1; blank[i * WIDE + 3] = data[i * 12 + 11] } gpu.queue.writeBuffer(bodies, 0, blank)   // WIDE: numbers per star
@@ -448,11 +465,18 @@ const bound = [...buffers, clock, mouse, flow, bodies]
 const layout = gpu.createBindGroupLayout({ entries: bound.map((b, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type: b === clock || b === mouse ? 'uniform' : 'storage' } })) })
 const group = gpu.createBindGroup({ layout, entries: bound.map((buffer, binding) => ({ binding, resource: { buffer } })) })
 const pass = (entryPoint: string, count = N) => ({ groups: Math.ceil(count / 64), pipe: gpu.createComputePipeline({ layout: gpu.createPipelineLayout({ bindGroupLayouts: [layout] }), compute: { module, entryPoint } }) })
-const gravity = pass('gravity'), stir = pass(LOOSE ? 'stir' : 'push'), insert = pass('insert'), move = pass('integrate'), clear = pass('clear', BUCKETS), rub = [pass('density'), pass(LOOSE ? 'water' : 'force')]
+const gravity = pass('gravity'), stir = pass(LOOSE ? 'stir' : 'push'), insert = pass('insert'), move = pass('integrate'), clear = pass('clear', BUCKETS), rub = [pass('density', SHARE), pass(LOOSE ? 'water' : 'force', SHARE)]
 const goHome = LOOSE ? pass('home') : undefined; let sticky = false
 const before = LOOSE ? [pass('wipe', CELLS ** 3 * 4 + 2), pass('gather'), pass('list', CELLS ** 3), pass('join1', 4096), pass('join2', 512), pass('join3', 64), pass('field', NODES ** 3)] : [], burn = LOOSE ? [pass('burn')] : [], after = LOOSE ? [pass('fall'), pass('grow'), ...burn] : [], swell = LOOSE ? [pass('swell')] : [], shine = LOOSE ? pass('shine') : undefined
+const drift = LOOSE ? pass('drift') : undefined, some = <T extends { groups: number }>(step: T) => ({ ...step, groups: Math.ceil(PART / 64) }), burnSome = burn.map(some), fallSome = after.slice(0, 1).map(some), growOne = { ...after[1], groups: 1 }, stirSome = some(stir)
+/** Nothing sticks, falls or tears, and has not for a while: then most of the work can be left out. quiet: for how many steps. */
+let quiet = 0; const calmNow = () => quiet > 90
+/** Is the camera so close that the worlds it sees need light? Inside of a star it sees none. */
+const near = () => deep.cover < 1 && (lens.pull > .05 || lens.dist < 1.8 + size(1) * 2.6 / .0012)
 /** What has to be done this step. In the big bang, before matter falls together, `swell` is the exact answer. */
-const todo = (tick: number) => space[3] ? [clear, insert, ...before, ...burn, ...swell] : [clear, insert, ...(isWet() ? rub : []), ...(tick % GRAVITY_EVERY ? [] : [...before, gravity, ...after]), move]
+const todo = (tick: number) => space[3] ? [clear, insert, ...before, ...burn, ...swell]
+  : calmNow() ? [...(near() ? [clear, insert] : []), ...(tick % 4 ? [] : before), drift!, ...burnSome, ...fallSome]
+  : [clear, insert, ...(isWet() ? rub : []), ...(tick % GRAVITY_EVERY ? [] : [...(pit.on && now[4] < .001 && tick % 4 ? [] : before), gravity, ...(pit.on && now[4] < .001 ? [after[0], growOne, ...burnSome] : after)]), move]
 /** What is remembered between visits. Some browsers forbid it, or have no room, then nothing is. */
 const memory = { getItem(name: string) { try { return localStorage.getItem(name) } catch { return null } }, setItem(name: string, value: string) { try { localStorage.setItem(name, value) } catch {} } }
 /** A slider of index.html, from 0 to 1. Speed and mouse force are remembered, the others start afresh, so that a reload always brings back the plain galaxy. */
@@ -477,7 +501,7 @@ const timer = new Timer(gpu), canvas = document.querySelector('canvas')!, draw =
 
 // Camera. Drag turns, scrolling zooms in on the star under the mouse and stays with it, a click flies to another star, Escape goes back.
 const CLOSEST = LOOSE ? size(1) * 4.3 : .012, FARTHEST = AWAY * 10
-const lens: Lens = { yaw: 0, pitch: LOOSE ? .75 : .3, dist: AWAY, from: 0, to: 0, move: 1, pull: 0, pan: [0, 0, 0], hole: -1, exact: false, balls: false, sky: [0, 0, 0] }
+const lens: Lens = { yaw: 0, pitch: LOOSE ? .75 : .3, dist: AWAY, from: 0, to: 0, move: 1, pull: 0, pan: [0, 0, 0], hole: -1, exact: false, sky: [0, 0, 0] }
 let tick = 0, want = AWAY, picking = false, press = { x: 0, y: 0 }
 /** Copies something back from the graphics card. */
 async function fetchBack(from: GPUBuffer, start: number, size: number) {
@@ -498,12 +522,13 @@ async function starAt(mx: number, my: number, reach: number) {
   return best
 }
 /** Looks for a black hole, and keeps an eye on the star the camera follows: stays outside when it grows, and moves on to the star that swallowed it. */
-let closest = CLOSEST
+let closest = CLOSEST, looks = 0
 setInterval(async () => {
-  if (!LOOSE || ended || document.hidden) return; lens.exact = pit.on; lens.balls = now[4] >= .001; if (now[4] < .001 && !pit.on) { lens.hole = -1; closest = CLOSEST; return }
-  const to = lens.to, b = await fetchBack(bodies, 0, N * WIDE * 4); let hole = -1; for (let i = 0; i < N; i++) if (b[i * WIDE] && b[i * WIDE + 1] === -1 && (hole < 0 || b[i * WIDE] > b[hole * WIDE])) hole = i
-  if (pit.on) hole = 0; lens.hole = hole; if (lens.pull < .05) { closest = CLOSEST; return } if (to !== lens.to) return; const [mass, host] = [b[to * WIDE], b[to * WIDE + 1]]
-  if (!mass) { deep.goal = 0; Object.assign(lens, { from: to, to: host, move: 0 }) } else closest = Math.max(CLOSEST, host === -1 ? (pit.on ? .6 : 1) * 2 * now[1] * b[to * WIDE + 16] / SUNS / LIGHT ** 2 * 14 : size(mass) * (mass > 1 ? 4 : 1))
+  if (!LOOSE || ended || document.hidden) return; lens.exact = pit.on; if (now[4] < .001 && !pit.on) { lens.hole = -1; closest = CLOSEST; return }
+  // the button's hole is star 0: then the followed star is all there is to read. Otherwise every star, and with very many of them less often
+  if (!pit.on && N > 2e5 && looks++ % 3) return; const to = lens.to, one = pit.on, b = await fetchBack(bodies, one ? to * WIDE * 4 : 0, (one ? 1 : N) * WIDE * 4); if (one !== pit.on) return; let hole = -1; if (!one) for (let i = 0; i < N; i++) if (b[i * WIDE] && b[i * WIDE + 1] === -1 && (hole < 0 || b[i * WIDE] > b[hole * WIDE])) hole = i
+  if (pit.on) hole = 0; lens.hole = hole; if (lens.pull < .05) { closest = CLOSEST; return } if (to !== lens.to) return; const me = one ? 0 : to * WIDE, [mass, host] = [b[me], b[me + 1]]
+  if (!mass) { deep.goal = 0; Object.assign(lens, { from: to, to: host, move: 0 }) } else closest = Math.max(CLOSEST, host === -1 ? (pit.on ? .6 : 1) * 2 * now[1] * b[me + 16] / SUNS / LIGHT ** 2 * 14 : size(mass) * (mass > 1 ? 4 : 1))
 }, 300)
 async function goTo(x: number, y: number, reach: number) { if (picking || lens.move < .95) return false; picking = true; const i = await starAt(x, y, reach); picking = false; if (i < 0 || deep.goal || deep.dive) return false; if (i !== lens.to) Object.assign(lens, { from: lens.to, to: i, move: 0 }); return true }
 // Pan mode: dragging slides the view along instead of turning it, scrolling zooms in on the place under the mouse, and clicks do not fly to stars
@@ -535,7 +560,7 @@ function begin() { gpu.queue.writeBuffer(particles, 0, data); gpu.queue.writeBuf
 const holeButton = document.querySelector<HTMLButtonElement>('#hole')!, digPass = LOOSE ? pass('dig') : undefined, lurePass = LOOSE ? pass('lure') : undefined, NEAR = 1.15
 const pit = { on: false, time: 0, next: 0, turn: -1, since: 0, start: false, x: [0, 0, 0], v: [0, 0, 0] }
 /** Everything the shaders have to know, see struct Dials. */
-const settings = () => new Float32Array([...now, +isWet(), age, ...space, pit.on ? pit.time : 0, +pit.start, Math.max(pit.turn, 0), pit.on && pit.turn >= 0 && pit.since < 2.5 ? PREY.pull : 0, ...pit.x, pit.on && pit.turn >= 0 ? pit.since : 0, ...pit.v, tick % 2 * 2])   // the last one: gas rubs in every second step, twice as hard
+const settings = () => { const sliced = LOOSE && !age && (calmNow() || (pit.on && now[4] < .001)); return new Float32Array([...now, +isWet(), age, ...space.slice(0, 7), sliced ? 1 + tick % SLICES : 0, ...space.slice(8, 11), near() ? (lens.pull > .05 || lens.dist < .7 ? 2 : 1) : 0, pit.on ? pit.time : 0, +pit.start, Math.max(pit.turn, 0), pit.on && pit.turn >= 0 && pit.since < 2.5 ? PREY.pull : 0, ...pit.x, pit.on && pit.turn >= 0 ? pit.since : 0, ...pit.v, tick % 2 * 2, tick % TURNS, 0, 0, 0]) }   // tick % 2: gas rubs in every second step, twice as hard
 holeButton.onclick = () => {
   const story = age > 0; age = deep.goal = deep.dive = 0; space = CALM_SPACE; riding = homing = false; clearTimeout(faded); clockFace.style.opacity = '0'; pit.on = !pit.on; holeButton.ariaPressed = String(pit.on); lens.sky = [0, 0, 0]
   if (!pit.on) { Object.assign(lens, { pull: 0, pan: [0, 0, 0], hole: -1, from: 0, to: 0, move: 1 }); sticky = false; now = wanted(); want = AWAY; begin(); return }
@@ -612,7 +637,7 @@ onkeydown = e => {
 }
 onhashchange = () => { if (LOOSE === (location.hash === '#liquid')) location.reload() }   // M, or the Back button after it
 if (LOOSE) begin()
-let last = performance.now(), inside = false   // inside: of a star
+let last = performance.now(), moved = last, inside = false   // inside: of a star
 // Weaker graphics cards: when pictures take too long they are drawn coarser, down to half as many pixels across, and finer again once there is time.
 // slow: milliseconds from picture to picture, averaged. Only counts while the graphics card is the reason, not a screen that shows fewer (a laptop that saves its battery): then the card waits between pictures
 let sharp = 1, slow = 17, spent = 0, changed = last, wait = 4000, rose = false
@@ -630,7 +655,7 @@ async function timed() {
   const sent = performance.now(); await gpu.queue.onSubmittedWorkDone(); const now = performance.now(), took = (now - Math.max(sent, ready)) / 1000; ready = now
   looked++; if (looked > 20 || (looked > 3 && took > .25)) cost += took   // the first pictures are always slow
   if (cost <= 4 || looked > 100) return
-  looked = 101; const fewer = STEPS_DOWN.find(n => n < N); if (fewer) { sessionStorage.setItem('stars', String(fewer)); location.reload() }
+  looked = 101; fewerStars()
 }
 requestAnimationFrame(function frame(t) {
   if (ended) return
@@ -639,7 +664,7 @@ requestAnimationFrame(function frame(t) {
   want = Math.max(want, closest); const before = lens.dist, free = panning && !homing; deep.glide(dt); if (deep.dive < .05) lens.dist *= (want / lens.dist) ** (1 - Math.exp(-dt * 5)); lens.move += (1 - lens.move) * (1 - Math.exp(-dt * 10))
   if (free) slide(hand.x * (before - lens.dist) / FOCAL, hand.y * (before - lens.dist) / FOCAL)   // what is under the mouse stays there
   else { const k = 1 - Math.exp(-dt * 8); lens.pull += ((LOOSE ? 1 - smooth(1.2, AWAY * .95, lens.dist) : 0) - lens.pull) * k; lens.pan = lens.pan.map(v => v * (1 - k)) }
-  now = wanted().map((v, i) => now[i] + (v - now[i]) * (1 - Math.exp(-dt * 8))); if (age) next(); if (pit.on) circle(); gpu.queue.writeBuffer(clock, 0, settings())   // glides to new values
+  now = wanted().map((v, i) => now[i] + (v - now[i]) * (1 - Math.exp(-dt * 8))); if (age) next(); if (pit.on) circle(); quiet = LOOSE && !age && !pit.on && !isWet() && now[4] < .001 ? quiet + 1 : 0; gpu.queue.writeBuffer(clock, 0, settings())   // glides to new values
   const seen = deep.step(lens, t / 1000, dt, hand, panning, now); if (deep.text) { clockFace.hidden = false; clockFace.style.opacity = '1'; clockFace.textContent = deep.text } else if (inside && !age) clockFace.style.opacity = '0'; inside = !!deep.text
   timer.begin()
   const enc = gpu.createCommandEncoder(), c = enc.beginComputePass({ timestampWrites: timer.pass('physics') })
@@ -647,9 +672,10 @@ requestAnimationFrame(function frame(t) {
   if (pit.on && pit.start) { c.setPipeline(lurePass!.pipe); c.dispatchWorkgroups(lurePass!.groups) }
   if (goHome && sticky && now[4] < .001 && !pit.on) { c.setPipeline(goHome.pipe); c.dispatchWorkgroups(goHome.groups) } sticky = now[4] >= .001
   for (let s = 0; s < STEPS; s++, tick++) for (const step of todo(tick)) { c.setPipeline(step.pipe); c.dispatchWorkgroups(step.groups) }
-  gpu.queue.writeBuffer(mouse, 0, new Float32Array([lens.yaw, lens.pitch, 0, 0, hand.oldX, hand.oldY, hand.x, hand.y, LOOSE ? lens.dist : LIQUID_AWAY, lens.from, lens.to, lens.move, lens.pull, dt, pit.on ? 1 + tick % 8 : 0, 0, ...lens.pan, 0]))
+  if (hand.x !== hand.oldX || hand.y !== hand.oldY || !calmNow()) moved = t; const idle = t - moved > 6000   // every star is back where it was
+  gpu.queue.writeBuffer(mouse, 0, new Float32Array([lens.yaw, lens.pitch, 0, 0, hand.oldX, hand.oldY, hand.x, hand.y, LOOSE ? lens.dist : LIQUID_AWAY, lens.from, lens.to, lens.move, lens.pull, dt, pit.on || N > 1e5 ? 1 + tick % 8 : 0, idle ? 1 + tick % SLICES : 0, ...lens.pan, 0]))
   hand.oldX = hand.x; hand.oldY = hand.y
-  c.setPipeline(stir.pipe); c.dispatchWorkgroups(stir.groups); if (shine && !(age && age < AGES.disc)) { c.setPipeline(shine.pipe); c.dispatchWorkgroups(shine.groups) }
+  c.setPipeline(stir.pipe); c.dispatchWorkgroups((idle ? stirSome : stir).groups); if (shine && near() && !(age && age < AGES.disc)) { c.setPipeline(shine.pipe); c.dispatchWorkgroups(shine.groups) }
   c.end()
   draw(enc, seen, deep, sharp)
   const read = timer.end(enc); gpu.queue.submit([enc.finish()]); read(); const sent = performance.now(); gpu.queue.onSubmittedWorkDone().then(() => { spent = performance.now() - sent }); timed()
