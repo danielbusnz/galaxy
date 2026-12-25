@@ -1,6 +1,6 @@
 # Galaxy
 
-A galaxy of 500,000 stars and planets that pull on each other, simulated and drawn on the graphics card with WebGPU. Written in TypeScript and WGSL, without any library at run time. Watch it form from the Big Bang, or fly to a star and on into it, down to its atoms and the protons and neutrons in their nuclei.
+A galaxy of 1,000,000 stars and planets that pull on each other, simulated and drawn on the graphics card with WebGPU. Written in TypeScript and WGSL, without any library at run time. Watch it form from the Big Bang, or fly to a star and on into it, down to its atoms and the protons and neutrons in their nuclei.
 
 ![A barred spiral galaxy](public/preview.png)
 
@@ -35,6 +35,7 @@ During the Big Bang the line at the top shows the time since the beginning, how 
 | story.ts | the Big Bang: what happens when, how fast time runs |
 | render.ts | drawing |
 | light.ts | the way of light past a black hole, by Einstein's equations |
+| remnants.ts | gas shells, supernovas and pulsars |
 | deep.ts | the way into a star, and how it looks in there |
 | matter.ts | what a star or world consists of at its temperature |
 | atom.ts | electron clouds, calculated from the charge of the nucleus |
@@ -47,6 +48,7 @@ During the Big Bang the line at the top shows the time since the beginning, how 
 
 - **Gravity.** Every star is pulled by all the others, summed up in a grid of 32 x 32 x 32 cells, far ones taken together (Barnes and Hut 1986), within about 1 % of adding up every cell, and by a halo of dark matter, which does most of the pulling, as in real galaxies.
 - **Lives of stars.** Hydrogen fuses to helium, and in heavier stars on to carbon, neon, oxygen, silicon and iron. The masses this takes, how long it lasts compared with other stars and how hot the surface gets follow real stars. What is left is a white dwarf, a neutron star or a black hole; above 1.44 suns a white dwarf explodes (Chandrasekhar's limit).
+- **Deaths of stars.** About one in eleven of the stars above half a sun is a red giant when you arrive: that is the share of its life a star spends burning helium. A star that ends as a white dwarf leaves a shell of glowing gas, lit in layers from the inside: blue helium, green oxygen, red hydrogen and nitrogen. A supernova flashes and fades as its nickel-56 and cobalt-56 decay, and its cloud slows down as the blast wave sweeps up gas (Sedov). The neutron star in it is a pulsar: its magnetic poles are tilted against its spin, so two beams sweep around, and that slows it down. All of this belongs to stars of the simulation and moves with them.
 - **Black holes.** Their edge is at 2GM/c², smaller if they spin (Kerr). Time runs slower close to them, spin drags space around with it (Lense and Thirring), and stars are torn apart inside the Roche limit. Close to holes that form by themselves gravity follows Paczynski and Wiita.
 - **The hole of the button** sits in the same galaxy, among the same stars and planets, and they all keep pulling on each other. Everything moves around it on the orbits of Einstein's equations (Tejeda and Rosswog 2013): close by they turn into rosettes, and nothing circles for long within three times its radius. Within ten times its radius stars are torn loose and behave like gas, with the two forces of the Navier-Stokes equations between real neighbours: pressure and viscosity. Rubbing heats them until they glow and lets them sink in.
 - **Stretching.** Every nine time units a cluster of stars comes too close. The hole pulls harder on its near side than on its far side, by about 2GM/r³ times its width, so half as far away means eight times as strong. Where that beats the cluster's own pull it is drawn out into a stream. Nothing about the shape of the stream is put in.
@@ -58,26 +60,30 @@ During the Big Bang the line at the top shows the time since the beginning, how 
 
 ## What is simplified
 
-- 500,000 dots stand for a whole galaxy. Three in ten of them are planets and other worlds that do not shine; they drift freely instead of circling a star. They are drawn far too big, or you would see none of them up close.
+- 1,000,000 dots stand for a whole galaxy. Three in ten of them are planets and other worlds that do not shine; they drift freely instead of circling a star. They are drawn far too big, or you would see none of them up close.
 - The halo is a fixed formula, not made of particles. The bar and the arms are put in as a slowly turning wave in its pull; stars crowd together where it passes and move on. They do not arise by themselves.
 - Stars of the disc are gently led back to round orbits, so that the disc stays thin.
 - Where the sliders crowd thousands of stars into one spot, each pushes and drags only some of its neighbours, or the page would stand still.
 - The hole of the button does not form, it appears, and stars and planets start on orbits that fit it. The clusters are made of stars taken from all over the galaxy and from those that fell in. With 200,000 stars or more that keeps the disc full, with 45,000 it slowly gets thinner. A cluster's own pull is one smooth pull towards its middle, the gas ignores it while it passes, and it is lit up so that you can follow it.
 - In the gas around that hole one dot stands for very many stars' worth of gas, each feels only some of its neighbours, and there are no magnetic fields, which in real discs do the rubbing. The gas is far thicker and rubs harder than it would in most real discs, or you would wait for ever. A real one is much hotter and shines in ultraviolet and X-rays: the colours are moved to where you can see them. The spin of the hole changes orbits, but not the way light bends.
 - Stars age about eight times slower than they should next to the turning of the galaxy, or the big ones would be gone before you could look at them.
+- The gas of dead stars is only drawn, it pushes nothing. Only a few of those that die show it, it is far bigger than it should be and stays far too long, or you would never see any. The light of a supernova fades in seconds instead of months, and new pulsars turn about once a second at the usual speed instead of up to 50 times. The kick that a neutron star gets when it is born is left out.
 - Light travels at 5 units, a bit more than six times as fast as the stars in the disc, so that black holes are big enough to see. In a real galaxy it is more than a thousand times as fast.
 - The Big Bang: gas moves like dark matter until the disc forms. That the gas cools and sinks into the middle is not worked out: from about 2 to 3.7 billion years the rules of the galaxy take over and each dot goes to the orbit it was given, so the arms and the size of the disc are put in. Too many stars light up too early, and what is around the ball is left out. A dot that lights up gets the weight of a star drawn by lot, which makes all of them together 28 % heavier by the time the disc forms. How fast you watch is chosen by hand and changes on the way, so once the disc is there the years on the clock do not fit what you see: until today it turns about 3 times instead of about 46, and a sun uses up 1 % of its life instead of most of it.
 - Inside a star: the way from the surface to the first atoms is shortened, the grain that rushes by is decoration, but the length in the line at the top is right. In crystals and water the clouds are those of free atoms laid over each other. In a gas only hydrogen makes bonds, other atoms bounce. Protons and neutrons are drawn as balls of about the right size, which they are not, and quarks are not shown. What is in a black hole nobody knows: there is no way in.
 
 ## How it stays fast
 
-- Each star is worked out once per picture. Those only a few pixels wide, nearly all of them, are added straight into the picture by a compute shader; only the ones that look like balls are drawn as triangles.
-- While nothing sticks, falls or tears, one short step moves the stars. Their pull on each other is worked out anew every fourth step, and the slow things, such as growing old, for an eighth of the stars at a time.
-- Above 200,000 stars the search for neighbours takes turns: with 500,000 each star looks around every third step.
+- Each star is worked out once per picture. Those only a few pixels wide, nearly all of them, are added straight into the picture by a compute shader; only balls wider than about eight pixels are drawn as triangles.
+- While nothing sticks, falls or tears, also during the Big Bang, one short step moves the stars. Their pull on each other is worked out anew every fourth step: a quarter of the stars is added up in each, at the place where it is about to be. The slow things, such as growing old, are done for an eighth of the stars at a time.
+- Above 200,000 stars the search for neighbours takes turns: with 1,000,000 each star looks around every fifth step.
+- With the black hole one step moves all the stars. The gas near it is sorted into cells, two stars drawn by lot from each cell stand for all in it, and half of the gas gets its turn in each step.
+- With density, thickness or stickiness the stars are sorted by place in every step, so that a star finds its neighbours next to each other in memory. The up to 4,000 big balls are entered in a grid of their own.
+- The page opens in about a second: the stars get their places on the graphics card, only the shaders of the mode you are in are made ready, all of them at the same time, and the arms form in big steps before anything is shown.
 
 ## On weaker graphics cards
 
-It starts with 500,000 stars, and by itself goes down to 200,000, 100,000 or 45,000 when a computer cannot keep up or runs out of memory for them. Phones start at 45,000. `?stars=1000000` behind the address asks for another number, up to a million. The laws are always the same. When pictures take too long they are drawn with fewer pixels, down to half as many across, and sharper again once there is time. Each picture is one step of time, 60 to 100 in a second depending on the screen: where the graphics card manages fewer, the galaxy turns more slowly. Nothing runs while the page is hidden.
+It starts with 1,000,000 stars, which take about 600 MB on the graphics card, and by itself goes down to 500,000, 200,000, 100,000 or 45,000 when a computer cannot keep up or runs out of memory for them. How fast it is shows before the first picture, so a slow one goes straight to a number that fits. Phones start at 45,000. `?stars=200000` behind the address asks for another number, up to a million. The laws are always the same. When pictures take too long they are drawn with fewer pixels, down to half as many across, and sharper again once there is time. Each picture is one step of time, 60 to 100 in a second depending on the screen: where the graphics card manages fewer, the galaxy turns more slowly. Nothing runs while the page is hidden.
 
 The page sends nothing anywhere. It remembers the speed, whether the sliders are open and that the popups were seen, in your browser only.
 
