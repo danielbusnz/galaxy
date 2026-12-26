@@ -15,7 +15,7 @@ export function paths(): Float32Array<ArrayBuffer> {
     for (let k = 1; k <= 260 && column < COLUMNS; k++) {   // ever smaller steps towards the light that circles the hole for ever
       const a = most * (1 - Math.exp(-k * .06)), b = reach * Math.sin(a); let psi: number
       if (a <= Math.PI / 2) psi = swept(b, u); else { const low = -2 / Math.sqrt(3) * b * Math.cos((Math.acos(Math.min(1, CRITICAL / b)) + 2 * Math.PI) / 3); psi = 2 * swept(b, 1 / low * (1 - 1e-9)) - swept(b, u) }   // first inwards, past its closest point, then out
-      const cos = Math.cos(a); for (; column < COLUMNS && column / (COLUMNS - 1) * TURNS <= psi; column++) out[row * COLUMNS + column] = cos0 + (cos - cos0) * (column / (COLUMNS - 1) * TURNS - psi0) / Math.max(psi - psi0, 1e-9)
+      const cos = Math.cos(a); for (; column < COLUMNS && column / (COLUMNS - 1) * TURNS <= psi; column++) out[row * COLUMNS + column] = cos0 + (cos - cos0) * ((column / (COLUMNS - 1) * TURNS) ** 2 - psi0 ** 2) / Math.max(psi ** 2 - psi0 ** 2, 1e-12)
       psi0 = psi; cos0 = cos
     }
     for (; column < COLUMNS; column++) out[row * COLUMNS + column] = cos0
@@ -25,11 +25,11 @@ export function paths(): Float32Array<ArrayBuffer> {
 /** Looks it up. `light` is the table, bound in render.ts. */
 export const LOOK_UP = /* wgsl */ `const LEAST = ${LEAST};
 fn leaves(u: f32, psi: f32) -> f32 {
-  let y = clamp((sqrt(u) - ${Math.sqrt(LEAST)}) / ${Math.sqrt(MOST) - Math.sqrt(LEAST)}, 0., .9999) * ${ROWS - 1}.; let x = clamp(psi / ${TURNS}., 0., .9999) * ${COLUMNS - 1}.; let at = u32(y) * ${COLUMNS}u + u32(x); let f = fract(x);
+  let y = clamp((sqrt(u) - ${Math.sqrt(LEAST)}) / ${Math.sqrt(MOST) - Math.sqrt(LEAST)}, 0., .9999) * ${ROWS - 1}.; let x = clamp(psi / ${TURNS}., 0., .9999) * ${COLUMNS - 1}.; let at = u32(y) * ${COLUMNS}u + u32(x); let whole = floor(x); let f = (x * x - whole * whole) / (2. * whole + 1.);   // a cosine starts out flat, like a square
   return mix(mix(paths[at], paths[at + 1u], f), mix(paths[at + ${COLUMNS}u], paths[at + ${COLUMNS + 1}u], f), fract(y));
 }`
 /** The same in TypeScript, to check it. */
 export function leaves(table: Float32Array, u: number, psi: number) {
-  const y = Math.min(.9999, Math.max(0, (Math.sqrt(u) - Math.sqrt(LEAST)) / (Math.sqrt(MOST) - Math.sqrt(LEAST)))) * (ROWS - 1), x = Math.min(.9999, psi / TURNS) * (COLUMNS - 1), at = Math.floor(y) * COLUMNS + Math.floor(x), f = x % 1, g = y % 1
+  const y = Math.min(.9999, Math.max(0, (Math.sqrt(u) - Math.sqrt(LEAST)) / (Math.sqrt(MOST) - Math.sqrt(LEAST)))) * (ROWS - 1), x = Math.min(.9999, psi / TURNS) * (COLUMNS - 1), at = Math.floor(y) * COLUMNS + Math.floor(x), w = Math.floor(x), f = (x * x - w * w) / (2 * w + 1), g = y % 1
   return (table[at] * (1 - f) + table[at + 1] * f) * (1 - g) + (table[at + COLUMNS] * (1 - f) + table[at + COLUMNS + 1] * f) * g
 }
