@@ -3,7 +3,6 @@ import { tour } from './tips'
 import { createRenderer, HDR, AWAY, LIQUID_AWAY, FOCAL, TURN, STAR, STARS, STEPS_DOWN, ASKED, SUNS, LIGHT, size, type Lens } from './render'
 import { createDeep } from './deep'
 import { radii, fog, GRID, WOBBLE, OWN, HALO, HALO_CORE, ARMS, CALM, PLANE } from './galaxies'
-import { clouds } from './remnants'
 import { tell, smooth, beginning, armsWait, AGES, CALM_SPACE } from './story'
 
 Object.assign(window, { arrived: true })   // see index.html
@@ -666,19 +665,12 @@ async function fetchBack(from: GPUBuffer, start: number, size: number) {
 const deep = createDeep(gpu, HDR, .004 * FASTEST * USUAL, i => Promise.all([fetchBack(bodies, i * WIDE * 4, WIDE * 4), fetchBack(flow, (N + 4 * i + 3) * 16 + 12, 4)]))
 /** The star closest to a place on the screen, -1 = none within `reach` pixels. */
 async function starAt(mx: number, my: number, reach: number) {
-  const [q, b, gas] = await Promise.all([fetchBack(particles, 0, N * 48), fetchBack(bodies, 0, N * WIDE * 4), clouds ? fetchBack(clouds.items, 0, clouds.items.size) : new Float32Array(0)]), { yaw, pitch, dist, from, to, move, pull, pan } = lens, sy = Math.sin(yaw), cy = Math.cos(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch)
+  const [q, b] = await Promise.all([fetchBack(particles, 0, N * 48), fetchBack(bodies, 0, N * WIDE * 4)]), { yaw, pitch, dist, from, to, move, pull, pan } = lens, sy = Math.sin(yaw), cy = Math.cos(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch)
   const look = [0, 1, 2].map(k => (q[from * 12 + k] * (1 - move) + q[to * 12 + k] * move) * pull + pan[k]); let best = -1, near = reach
   for (let i = 0; i < N; i++) {
     const mass = b[i * WIDE]; if (!mass) continue
     const [x, y, z] = [0, 1, 2].map(k => q[i * 12 + k] + q[i * 12 + 8 + k] - look[k]), x1 = cy * x + sy * z, z1 = cy * z - sy * x, depth = sp * y + cp * z1 + dist; if (depth < .4 * dist) continue
     const s = 1.7 * innerHeight / 2 / depth, d = Math.max(0, Math.hypot(innerWidth / 2 + x1 * s - mx, innerHeight / 2 - (cp * y - sp * z1) * s - my) - (mass > 1 ? size(mass) * s : 0)); if (d < near) { near = d; best = i }
-  }
-  // on a small cloud of gas: the dead star it came from, not one that happens to be in front of it. When it fills the view, the stars in it can be picked one by one
-  const who = new Uint32Array(gas.buffer); near = Infinity
-  for (let k = 0; k < who.length / 4; k++) {
-    const i = who[k * 4] - 1; if (i < 0 || !b[i * WIDE]) continue
-    const [x, y, z] = [0, 1, 2].map(k => q[i * 12 + k] + q[i * 12 + 8 + k] - look[k]), x1 = cy * x + sy * z, z1 = cy * z - sy * x, depth = sp * y + cp * z1 + dist; if (depth < .4 * dist) continue
-    const s = 1.7 * innerHeight / 2 / depth, wide = clouds!.reach(k, gas[k * 4 + 1]) * s, d = Math.hypot(innerWidth / 2 + x1 * s - mx, innerHeight / 2 - (cp * y - sp * z1) * s - my); if (wide > .7 && wide < 120 && d < Math.max(wide, 7) && d < near) { near = d; best = i }
   }
   return best
 }
